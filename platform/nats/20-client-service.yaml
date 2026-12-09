@@ -1,0 +1,32 @@
+# The client entry point: a selector-less Service whose endpoints are spark1 and spark3 only. The
+# servers run on the host network (routes on the fabric node IPs), so the endpoints are node IPs.
+# spark2's server (nats-2) holds its R3 replicas and votes but never takes clients — the owner's
+# voter-only exception, like its etcd seat. Pinned ClusterIP 10.43.1.40.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+  namespace: infra
+  labels: { app.kubernetes.io/name: nats, app.kubernetes.io/component: clients }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.40
+  ports:
+    - { name: nats, port: 4222, targetPort: 4222, protocol: TCP }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: nats-clients
+  namespace: infra
+  labels: { kubernetes.io/service-name: nats, app.kubernetes.io/name: nats }
+addressType: IPv4
+ports:
+  - { name: nats, port: 4222, protocol: TCP }
+endpoints:
+  - addresses: ["10.10.12.1"]
+    nodeName: spark1
+    conditions: { ready: true }
+  - addresses: ["10.10.13.2"]
+    nodeName: spark3
+    conditions: { ready: true }

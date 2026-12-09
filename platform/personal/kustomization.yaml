@@ -1,0 +1,14 @@
+# The personal namespace: Leo's own sites, starting with the live résumé's server, public at https://lcoleman.myliveresi.com
+# (tunnel personal-prod, 60-cloudflared.yaml). It may call the harness's agent server (agent-harness :2026) with the
+# live-resume platform key, projected from OpenBao.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespace.yaml
+  - 10-networkpolicies.yaml
+  - 20-live-resume.yaml
+  - 50-secrets.yaml
+  - 60-cloudflared.yaml
+images:
+  - name: registry.local:5000/personal/live-resume
+    digest: sha256:754347b2bc0597f54f4c720fe1a0710042a19cc7aaf5dcf7008079fbfc31cc7c  # tree c6238e6d9db03959abbb91a36d301d34ab67abea

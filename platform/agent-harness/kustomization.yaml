@@ -1,0 +1,60 @@
+# The agent harness: its namespace and Postgres (10-platform.yaml), the agent server (12-agent-server.yaml), the Work
+# board's API (30-work-api.yaml) and the MCP servers beside them (20-mcp-browsers.yaml and 40- to 43-mcp-*.yaml; MCP.md). The platform image is promoted by the agent-harness CI (.github/workflows/platform.yml): a
+# merge to main builds it with buildkitd and ci/promote.py commits its digest here; Flux applies it with the rest of
+# platform/. The other images are pinned here by hand: built by this repo's images job (images/<name>), mirrored
+# into registry.local, or pulled by digest from their projects' registries. All run on linux/arm64 (the Sparks); a
+# public pin is the project's multi-arch index, checked for its linux/arm64 entry.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-sandbox.yaml
+  - 05-agent-sandbox.yaml
+  - 10-platform.yaml
+  - 12-agent-server.yaml
+  - 13-agent-server-route.yaml   # agents.platform.internal through the platform Gateway
+  - 14-agent-keys.yaml           # callers' platform keys: generated, pushed to OpenBao, hashed for the server
+  - 15-openbao.yaml
+  - 16-quantlay-research-network.yaml
+  - 17-resume-library.yaml        # the résumé's libraries (notes and repositories' docs): live-resume's corpus image, loaded by the server's own loader
+  - 20-mcp-browsers.yaml
+  - 30-work-api.yaml
+  - 40-mcp-search.yaml
+  - 41-mcp-cluster.yaml
+  - 42-mcp-dbhub.yaml
+  - 43-mcp-github.yaml
+images:
+  - name: registry.local:5000/personal/resume-corpus
+    digest: sha256:dddb2ba2dd0be125012d85f3a89658695043612c18efc17ccd12f82e6d69ab77  # tree 99c17fef54baa64c8ad5a26994524c0bacf57c9b
+  - name: registry.local:5000/agent-harness/agent-server
+    digest: sha256:a2cd491915441790485d678a1e3b01569da754d4c34b0f105eec632041a3ea1b  # tree cba5e0f5c16595708e894122341ab0bae502edfd
+  - name: registry.local:5000/agent-harness/platform
+    digest: sha256:b21d70b87e986d1a6ecd4a45384711921316618ea8a507574b2aa1ea7f924af3  # tree e0a1cc345c5f6c71d3e1faa40d2f0109ca07dc3d
+  - name: registry.local:5000/harness-sandbox   # images/harness-sandbox, built by .github/workflows/images.yml
+    digest: sha256:dcbf9c2235c4b63b4728810c998153ff9d9ca71db5e164237b8dac03eeefb0b9  # images job at 609acd78495d (linux/arm64, sandboxd v1.0.5)
+  - name: registry.local:5000/harness-postgres   # images/harness-postgres, built by .github/workflows/images.yml
+    digest: sha256:e532224e61bce3a55a2432581d1912912ea433290266d550dcde73baadad7267  # images job at b4655d20e9c7 (postgres 17 + pgvector 0.8.7-1.pgdg13+1)
+  - name: registry.local:5000/npgsqlrest   # docker.io/vbilopav/npgsqlrest:v3.21.0-arm, mirrored (WORK_API.md)
+    digest: sha256:9b8e69f621247c67a778b283da1a03f93c5d545c66374415736d79dd55855fde  # linux/arm64, NpgsqlRest 3.21.0 (2026-07-12)
+  # MCP servers this repo builds (images/<name>, .github/workflows/images.yml), on the pull request that adds or
+  # changes them, natively on the arm64 runners; each digest is pinned from that job's summary.
+  - name: registry.local:5000/playwright-mcp   # images/playwright-mcp: @playwright/mcp 0.0.83, Playwright Chromium
+    digest: sha256:43dc08009aaed5d469b4890a89ba574c3b6749490b92cb230ea7e685af4fed21  # built by the images job on PR #93 (d04b877)
+  - name: registry.local:5000/chrome-devtools-mcp   # images/chrome-devtools-mcp: 1.10.1, supergateway 4.1.0, Debian Chromium
+    digest: sha256:489b6ede206cc23c26e081a301baf1b2fcbe2dc47c95c564eb5cb09f90364536  # built by the images job on PR #93 (d04b877)
+  - name: registry.local:5000/github-mcp   # images/github-mcp: github-mcp-server 1.14.0, supergateway 4.1.0
+    digest: sha256:63221c81a547a0c6898f344be9b1805c490aec65d65573be9a1626fd4a18da69  # built by the images job on PR #93 (d04b877)
+  # MCP servers from their projects' registries, by the multi-arch index digest of the release tag (each index lists
+  # a linux/arm64 manifest; read from the registry 2026-10-07). Pulled as Prometheus and kube-state-metrics are, so
+  # there is nothing to mirror by hand.
+  - name: docker.io/searxng/searxng
+    digest: sha256:cc026dbee25b864d7f9731957cd5ef36ba2e2d61abd2996d57f1b863483e7409  # 2026.10.7-6671d89be (latest); amd64, arm64, arm/v7
+  - name: docker.io/isokoliuk/mcp-searxng
+    digest: sha256:47c2c520c06b396b89d34bda8a4cd5961e04e4d35c59b931f63d617be45245b5  # 2.5.1; amd64, arm64
+  - name: ghcr.io/containers/kubernetes-mcp-server
+    digest: sha256:e47f6ccc5347e1ea6be495d8d9ab55ac8a995fe87800fb984fa770cebe14ad44  # v0.0.67; amd64, arm64, s390x, ppc64le
+  - name: ghcr.io/controlplaneio-fluxcd/flux-operator-mcp
+    digest: sha256:b253ef07502413bcad89d8fb8f9c01d3cfa070331698323fbd8fe0ae9cfa1cb4  # v0.61.0; amd64, arm64
+  - name: ghcr.io/pab1it0/prometheus-mcp-server
+    digest: sha256:3c3921301229618d0b00a46a06e3b0c25745b31855f16919cf7b4fa040d47ec6  # 1.6.2; amd64, arm64
+  - name: docker.io/bytebase/dbhub
+    digest: sha256:0b59507c5cef0a30eec6408e1a1713a4b7cc24c7f950bdea705a07451070e1cc  # 1.4.0; amd64, arm64

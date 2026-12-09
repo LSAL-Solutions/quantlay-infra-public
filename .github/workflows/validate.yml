@@ -1,0 +1,56 @@
+# Every pull request is built and checked the way Flux will apply it, before anyone merges it: each Flux
+# Kustomization's path through `kustomize build`, kubeconform (strict; CRDs from the CRDs catalog), and a
+# namespace check (an object with no namespace where Flux sets none fails the whole apply). The console's
+# generated pull requests land here too. Runners: ARC scale set "quantlay-infra" (the plain runner image, so
+# the tools are fetched pinned and checked against their published checksums).
+name: validate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  KUSTOMIZE: v5.8.2
+  KUSTOMIZE_SHA256: 0991957191951cb7dddd142403b5bb98a1fcd6378ba0079dddc1e2c309080a7f   # kustomize_v5.8.2_linux_arm64.tar.gz
+  KUBECONFORM: v0.8.0
+  KUBECONFORM_SHA256: 1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87   # kubeconform-linux-arm64.tar.gz
+
+jobs:
+  validate:
+    runs-on: quantlay-infra
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools (pinned, checksummed)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o kustomize.tgz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE}/kustomize_${KUSTOMIZE}_linux_arm64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  kustomize.tgz" | sha256sum -c -
+          curl -fsSL -o kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM}/kubeconform-linux-arm64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
+          tar -xzf kustomize.tgz kustomize && tar -xzf kubeconform.tgz kubeconform
+          python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      - name: The estate visitor's access is rendered and holds its rules
+        run: python platform/estate-visitor/render.py --check
+      - name: Build and check every Flux Kustomization
+        run: python ci/validate.py --kustomize "$RUNNER_TEMP/kustomize" --kubeconform "$RUNNER_TEMP/kubeconform"
+      - name: TensorLens placement and image contract
+        run: python ci/check_tensorlens.py --kustomize "$RUNNER_TEMP/kustomize"
+      - name: Live inference components retain existing contracts
+        run: python apps/tensorlens/test/live_components.py --kustomize "$RUNNER_TEMP/kustomize"
+      - name: Scoped repository migration guards
+        run: python ci/test_prepare_lsal_repo_transfer.py
+

@@ -1,0 +1,145 @@
+# The harness's own database as an MCP tool for its agents (HARNESS_MCP in 10-platform.yaml): DBHub 1.4.0
+# (bytebase/dbhub) on the harness's Postgres (postgres.agent-harness, database agent_harness).
+#
+#   dbhub-mcp:8080/mcp   execute_sql read-only (DBHub refuses anything but reads, and runs each query in a
+#                        BEGIN READ ONLY transaction on a connection with default_transaction_read_only=on, so
+#                        Postgres itself refuses a write), at most 1,000 rows and 30 s a query; search_objects
+#                        and explain_sql
+#
+# It logs in as agent_harness, the database's owner, with the password in postgres-credentials: the harness has no
+# read-only role yet (work_api, 30-work-api.yaml, may run three functions and nothing else). Postgres enforces the
+# read-only transactions, but the login could read every table and could leave read-only mode if DBHub ever let a
+# statement through; a role with pg_read_all_data and nothing more, made by the harness's bootstrap, should replace it.
+#
+# Network: only the agent server reaches it, on 8080; it reaches Postgres and DNS, and Postgres admits it
+# (database-for-dbhub below; database-for-the-server in 10-platform.yaml admits the agent server). The image is
+# DBHub's own multi-arch index (linux/arm64 included) from Docker Hub, by the digest in kustomization.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dbhub-mcp-config
+  namespace: agent-harness
+data:
+  # DBHub 1.x takes read-only and row limits only from its TOML ([[tools]]); ${HARNESS_PG_PASSWORD} is filled from the
+  # container's environment when DBHub reads the file. Listing tools for the source enables exactly those.
+  dbhub.toml: |
+    [[sources]]
+    id = "harness"
+    type = "postgres"
+    host = "postgres.harness.internal"
+    port = 5432
+    database = "agent_harness"
+    user = "agent_harness"
+    password = "${HARNESS_PG_PASSWORD}"
+    sslmode = "disable"
+    connection_timeout = 10
+    query_timeout = 30
+    pool_max_connections = 2
+
+    [[tools]]
+    name = "execute_sql"
+    source = "harness"
+    readonly = true
+    max_rows = 1000
+
+    [[tools]]
+    name = "search_objects"
+    source = "harness"
+
+    [[tools]]
+    name = "explain_sql"
+    source = "harness"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dbhub-mcp
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: dbhub-mcp}
+  ports: [{name: mcp, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbhub-mcp
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: dbhub-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: dbhub-mcp}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: dbhub-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+      annotations:
+        quantlay.world/dbhub-mcp-config: "2026-10-07"   # a new value rolls the pod after a config change
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}   # the image's node user
+      containers:
+        - name: dbhub-mcp
+          image: docker.io/bytebase/dbhub:1.4.0   # digest in kustomization.yaml
+          args: [--transport, http, --port, "8080", --config, /etc/dbhub/dbhub.toml]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: DBHUB_HOST, value: 0.0.0.0}
+            # Its DNS-rebinding check admits only the Host names listed here (and loopback and the pod's own IPs,
+            # which the probes use).
+            - {name: DBHUB_ALLOWED_HOSTS, value: "dbhub-mcp.harness.internal,dbhub-mcp,dbhub-mcp.agent-harness,dbhub-mcp.agent-harness.svc,dbhub-mcp.agent-harness.svc.cluster.local"}
+            - name: HARNESS_PG_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+          ports: [{name: mcp, containerPort: 8080}]
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/dbhub, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 20}
+      volumes:
+        - {name: config, configMap: {name: dbhub-mcp-config}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dbhub-mcp
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: dbhub-mcp}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [agent-server]}]
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: harness-postgres}
+      ports: [{protocol: TCP, port: 5432}]
+---
+# DBHub to the database (as database-for-work-api in 30-work-api.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database-for-dbhub
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: harness-postgres}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: dbhub-mcp}
+      ports: [{protocol: TCP, port: 5432}]

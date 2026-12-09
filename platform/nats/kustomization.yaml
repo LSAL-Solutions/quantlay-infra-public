@@ -1,0 +1,4 @@
+# The NATS servers are a Helm release (values.yaml); these are the objects around it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [20-client-service.yaml, 30-consumers.yaml]

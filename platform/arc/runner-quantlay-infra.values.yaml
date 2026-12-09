@@ -1,0 +1,34 @@
+# Repo-scoped scale set 'quantlay-infra' for https://github.com/LSAL-Solutions/quantlay-infra.
+# Runner label = the set name. Runners build through the shared buildkitd
+# (no docker-in-docker), on spark1/spark2 only (never spark3: Super and training live there).
+#   helm upgrade --install quantlay-infra oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+#     --version 0.14.1 -n arc-runners -f platform/arc/runner-quantlay-infra.values.yaml
+githubConfigUrl: https://github.com/LSAL-Solutions/quantlay-infra
+githubConfigSecret: arc-github-app-lsal
+runnerScaleSetName: quantlay-infra
+minRunners: 0
+maxRunners: 2
+# no containerMode (no dind, no kubernetes mode): builds go to the shared buildkitd
+template:
+  spec:
+    hostAliases:                                   # registry.local for buildctl pushes and image references
+      - ip: 10.43.242.230
+        hostnames: [registry.local]
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+    containers:
+      - name: runner
+        image: registry.local:5000/actions/actions-runner@sha256:0a22f1a531abca7fb918df5aa1764d141c5359d7c980f24679e57bc02aa7214c   # 2.337.0, mirrored (IMAGES.md)
+        command: ["/home/runner/run.sh"]
+        env:
+          - { name: BUILDKIT_HOST, value: tcp://buildkitd.arc-runners.svc.cluster.local:1234 }
+        envFrom:
+          - secretRef: { name: quantlay-ci-app }      # QUANTLAY_CI_APP_ID / QUANTLAY_CI_APP_KEY: docs-changed.yml tells live-resume
+
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { memory: 8Gi }

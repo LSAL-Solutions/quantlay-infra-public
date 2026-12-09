@@ -1,0 +1,201 @@
+# Super: NVIDIA-Nemotron-3-Super-120B-A12B (NVFP4) on spark3, where Lightning was (owner 2026-10-05,
+# "where lightning is at now put super using this config"). The config is the spark-arena DGX Spark
+# benchmark (21.66 tok/s, https://spark-arena.com/benchmark/3f73ed2d-73b2-446a-bb5f-d64d7da041eb):
+# its container (vllm-openai v0.20.0-aarch64-cu130-ubuntu2404, by digest, pulled from Docker Hub),
+# its flags and its environment, with one change: the memory. The benchmark gave the engine 0.85 of
+# a dedicated node; spark3 is shared, and on unified memory a fraction floats with free memory (see
+# 30-vllm-omni.yaml), so the KV budget is fixed and the fraction is the start gate only:
+# weights 75 GB + 10 GiB KV + activations and the MTP head ≈ 0.74 of the node.
+# It yields to the weekly refit: PriorityClass llm-yields (05-priorityclass.yaml).
+# On vLLM v0.31.0 (owner 2026-10-06, "update to v31") for prefix-cache hits: on v0.20 a hybrid model's state was
+# saved only every 8,352-token block, so planner, editor and judge prompts, mostly shorter than one block, never hit
+# (Prefix cache hit rate 0.0%). v0.31 matches at 96-token steps and keeps the state where requests' prompts part.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-super
+  namespace: llm
+  annotations:
+    quantlay.world/manifest: platform/llm/32-vllm-super.yaml   # where the console's scale/rollback PRs edit this object
+  labels: { app.kubernetes.io/name: vllm-super, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: super }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: vllm-super }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vllm-super, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: super }
+    spec:
+      runtimeClassName: nvidia
+      priorityClassName: llm-yields
+      nodeSelector: { kubernetes.io/hostname: spark3 }
+      terminationGracePeriodSeconds: 90
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      initContainers:
+        # Flush the page cache before the engine starts (owner 2026-10-06: "when it's evicted for the run the cache
+        # needs to be flushed … before it tries to bring it back up"). A training night or the weekly refit evicts
+        # Super and leaves its own files in the page cache; on unified memory the GPU can't reclaim them, so the
+        # next Super pod fails vLLM's start gate (0.74 ≈ 90 GiB free) while the janitor, which drops only under
+        # 32 GiB free, never steps in: 2026-10-06 10:20Z–13:04Z, 63 GiB free, 32 restarts, every harness run that
+        # needed Super failed. Every new Super pod (after an eviction, the refit or a rollout) now starts from a
+        # drop: the janitor's own script and image (40-page-cache-janitor.yaml), once, forced. Privileged for the
+        # same reason as the janitor (writing /proc/sys/vm/drop_caches), for this one step only.
+        - name: flush-page-cache
+          image: docker.io/library/busybox@sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c  # 1.37.0 arm64, as the janitor
+          command: [sh, /janitor/page-cache-janitor.sh]
+          env:
+            - name: NODE
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - { name: ONCE, value: "1" }
+            - { name: FREE_MIN_GIB, value: "1000" }   # always drop, once: the start gate wants most of the node free
+          securityContext:
+            privileged: true
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 16Mi }
+          volumeMounts:
+            - { name: janitor, mountPath: /janitor, readOnly: true }
+      containers:
+        - name: vllm
+          # v0.31.0-aarch64-ubuntu2404 (CUDA 13.0.2) with its optional b12x kernels (b12x 1.3.0): images/vllm-b12x,
+          # built by CI (.github/workflows/images.yml) at 2f82250.
+          image: registry.local:5000/vllm-b12x@sha256:075faf42b199a9564cf989845a52e338c18d6a406a8904c1cb062154376d4b7e
+          args:
+            # Nemotron 3.5 Super VL 120B-A12B NVFP4 (owner 2026-10-16: "update super to the newer super 3.5 vl"): text,
+            # images and video, released 2026-10-15. vLLM 0.31.0, this image's base, maps its architecture
+            # (NemotronH_Omni_Reasoning_V3) to the class Omni runs on; vLLM's day-0 recipe for it is 0.31.0.
+            # By snapshot path (see 30-vllm-omni.yaml): spark3's complete snapshot, 88 safetensors, 75 GB.
+            - /hf/hub/models--nvidia--NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4/snapshots/8a115b9d966adce8c059a7bcf47f49a1e57957d8
+            # Its own name, and the old one as an alias while the harness's fleet card, HARNESS_MODEL_FLEET,
+            # HARNESS_GRADER and the profiles still say it; the alias goes when they move.
+            - --served-model-name
+            - nemotron-3.5-super-vl
+            - nemotron-3-super
+            - --host=0.0.0.0
+            - --port=8602
+            - --tensor-parallel-size=1
+            # 524,288 tokens (owner 2026-10-07: Super's 131,072 was "way too small for its role" as planner, supervisor
+            # and judge; "split in half at 512k" of the 1M the model takes and NVIDIA's DGX Spark guide serves). It takes
+            # no more memory: the KV budget below stays fixed at 10 GiB. KV is fp8 on the attention layers only,
+            # 512 bytes a token per layer, and the Mamba state in align mode needs a few blocks a request whatever its
+            # length, so one request at the full window needs about 2.5 GiB. The 10 GiB holds about four at once.
+            # Longer prompts, whose reads take longer, are what the window adds; prefix caching keeps an agent's
+            # next call to its new tokens. If the KV can't hold one full request, vLLM refuses to start and logs
+            # the length it could serve. At start it logs "Maximum concurrency for 524,288 tokens per request".
+            # The harness reads the window from /v1/models (agent-harness context/fleet.py served()).
+            - --max-model-len=524288
+            - --max-num-seqs=10
+            # Not the recipe's 32k (its solo_only node): at 32k the start took shared spark3 to 0 free after the
+            # weights (2026-10-05 14:15Z, the node hung). The floor is the Mamba prefix cache's block in align mode,
+            # 8,352 tokens for this model (8,192 refused to start: "block_size (8352) must be <= max_num_batched_tokens");
+            # 10,240 (owner 2026-10-05: "not on the limit") is one block, the other sequences' decode tokens (10 × 2
+            # with MTP) and margin. Not a context limit (the window above stays): a long fresh prompt is read a block at a time,
+            # and prefix caching serves the rest. The block was measured on v0.20; v0.31 logs it at start
+            # ("kv cache group sizes"). Super 3.5 VL keeps its state in float16 (below), half Super 3's, so its block
+            # is smaller and 10,240 stays above it.
+            - --max-num-batched-tokens=10240
+            - --gpu-memory-utilization=0.74
+            - --kv-cache-memory-bytes=10737418240
+            # NVFP4 is read from the checkpoint (modelopt_fp4), as Omni and Lightning do. The linear layers run on
+            # b12x, v0.31's native FP4 kernels for SM12x (GB10), from the b12x package the image adds (owner
+            # 2026-10-06: "use the kernels for sure"). The experts stay on Marlin, as the benchmark ran: b12x's MoE
+            # pads each expert's weights out to its tile (prepare_nvfp4_moe_layer_for_b12x) and plans scratch per
+            # token count, and on its first start Super came close to the node's memory (owner 2026-10-06); for
+            # Lightning the same padding failed outright (#79). To go back to b12x for the experts:
+            # --moe-backend=b12x.
+            - --moe-backend=marlin
+            - --linear-backend=b12x
+            - --kv-cache-dtype=fp8
+            # The card's Mamba settings (every recipe on it): FlashInfer's SSM kernels and float16 state with
+            # stochastic rounding (Super 3 ran float32 state).
+            - --mamba-backend=flashinfer
+            - --mamba-ssm-cache-dtype=float16
+            - --enable-mamba-cache-stochastic-rounding
+            - --mamba-cache-philox-rounds=5
+            - --async-scheduling
+            - --enable-chunked-prefill
+            - --enable-prefix-caching
+            - --mamba-cache-mode=align
+            # Prefix-cache hits at 64-token steps, not only at the block: the card's block size and unit (Super 3 used
+            # 96, which divided its 8,352 block; v0.31 refuses to start, naming the block sizes, if the unit does not
+            # divide them). An agent's next call then reuses its last one.
+            - --block-size=64
+            - --prefix-match-unit=64
+            # Keep the Mamba state where two requests' prompts part (the shared system prompt, the plan so far), so
+            # other seats sharing that prefix reuse it. It needs the MTP head below; without it the flag does nothing.
+            - --enable-mamba-shared-prefix-checkpoint
+            # usage.prompt_tokens_details.cached_tokens, which the harness reports per agent.
+            - --enable-prompt-tokens-details
+            # Video as the card serves it: 2 fps, up to 256 frames, half the video tokens pruned. Images need no flag.
+            - --video-pruning-rate=0.5
+            - --media-io-kwargs={"video":{"fps":2,"num_frames":256}}
+            - --reasoning-parser=nemotron_v3
+            - --enable-auto-tool-choice
+            - --tool-call-parser=qwen3_coder
+            # The checkpoint's own MTP head, 5 draft tokens as the card's DGX Spark row has it (Super 3 ran 1). Its
+            # experts are NVFP4, like the model's, so they run on Marlin too: Triton takes no NVFP4 MoE and refused
+            # to start (2026-10-16 01:27Z: "moe_backend='triton' is not supported for NvFP4 MoE"; Super 3's head ran it).
+            - --speculative-config={"method":"mtp","num_speculative_tokens":5,"moe_backend":"marlin"}
+            - --trust-remote-code
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            - { name: HOME, value: /home/vllm }
+            - { name: HF_HOME, value: /hf }
+            - { name: VLLM_CACHE_ROOT, value: /vllm-cache }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: compute }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: VLLM_LOGGING_LEVEL, value: INFO }
+            # the benchmark's environment, as it ran
+            - { name: OMP_NUM_THREADS, value: "4" }
+            - { name: CUDA_MANAGED_FORCE_DEVICE_ALLOC, value: "1" }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: expandable_segments:True }
+            - { name: VLLM_ALLOW_LONG_MAX_MODEL_LEN, value: "1" }
+          ports:
+            - { name: http, containerPort: 8602 }
+          startupProbe:
+            # 75 GB to read and the CUDA graphs to capture: up to 40 minutes
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 240
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            # requests = the engine's footprint, so the scheduler sees the node as full and evicts Super
+            # (lowest priority) when the refit needs the room; the limit sits well above it
+            requests: { cpu: "4", memory: 86Gi }
+            limits: { memory: 104Gi }
+          volumeMounts:
+            - { name: home, mountPath: /home/vllm }
+            - { name: hf-home, mountPath: /hf }
+            - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+            - { name: vllm-cache, mountPath: /vllm-cache }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: home
+          emptyDir: {}
+        - name: hf-home
+          emptyDir: {}
+        - name: hf-hub
+          hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+        - name: vllm-cache
+          hostPath: { path: /home/leoc619/.cache/vllm-k3s, type: Directory }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 8Gi }
+        - name: janitor
+          configMap: { name: page-cache-janitor }

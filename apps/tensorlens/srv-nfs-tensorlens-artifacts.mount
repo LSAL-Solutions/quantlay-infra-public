@@ -1,0 +1,13 @@
+[Unit]
+Description=TensorLens ML artifact bind-export on existing NVMe
+RequiresMountsFor=/home/leoc619/quantmodel-data/tensorlens-ml
+Before=nfs-server.service
+
+[Mount]
+What=/home/leoc619/quantmodel-data/tensorlens-ml
+Where=/srv/nfs/tensorlens/artifacts
+Type=none
+Options=bind
+
+[Install]
+WantedBy=multi-user.target

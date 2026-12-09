@@ -1,0 +1,13 @@
+# The arm that gives way. Super fills spark3 (75 GB of weights), where the ML workspace's weekly
+# refit (Dagster week_cutover, the GPU chain, 48/56 Gi) runs. Owner 2026-10-05: "a coordinated run
+# where super comes down for the run". Below every other pod (they carry priority 0), so when a pod
+# cannot fit on spark3 the scheduler evicts Super first and only Super; its Deployment's next pod waits
+# Pending and starts when the room is back. It never preempts anything itself.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: llm-yields
+value: -100
+preemptionPolicy: Never
+globalDefault: false
+description: A model arm that steps aside for any pod that needs its node (Super for the weekly refit on spark3).

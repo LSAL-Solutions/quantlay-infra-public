@@ -1,0 +1,20 @@
+# gha-runner-scale-set-controller 0.14.1 (release `arc`, namespace arc-systems). The controller
+# pod went missing while the release stayed "deployed"; this reinstalls it on spark1/spark2.
+#   helm upgrade --install arc oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller \
+#     --version 0.14.1 -n arc-systems -f platform/arc/controller.values.yaml
+image:
+  repository: registry.local:5000/actions/gha-runner-scale-set-controller
+  tag: "0.14.1"
+replicaCount: 1
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+flags:
+  logLevel: info
+  updateStrategy: immediate

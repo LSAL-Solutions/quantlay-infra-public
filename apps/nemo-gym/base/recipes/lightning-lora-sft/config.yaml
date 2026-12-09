@@ -1,0 +1,48 @@
+# NeMo RL's sft.yaml, overridden for one GB10 and LoRA. The dataset is a public stand-in (squad) until Super's
+# orchestration traces are exported to the lake; then data.train points at them. run.sh sets the checkpoint and
+# log directories (the run's resume point) and the stop deadline.
+#
+# The Megatron backend, not DTensor: NeMo RL's DTensor path loads every policy in float32 for its master weights
+# (nemo_rl/models/automodel/setup.py, "Always load in float32"), even a frozen LoRA base, which puts Lightning's 32B
+# parameters at about 130 GB, past the GB10. Megatron keeps the frozen base in bf16 (params_dtype follows
+# policy.precision, nemo_rl/models/megatron/setup.py) and fp32 only for the adapters it trains: about 66 GB.
+# The first run converts the HF checkpoint to Megatron under $HF_HOME/nemo_rl (/work/cache/hf/nemo_rl) and keeps it.
+# The LoRA settings are NVIDIA's for this architecture (NemotronH: recipes/llm/grpo-nanov3-30BA3B-2n8g-megatron-lora).
+defaults: /opt/nemo-rl/examples/configs/sft.yaml
+sft:
+  max_num_epochs: 1
+  max_num_steps: 500
+  val_period: 50
+  val_batches: 8
+  val_global_batch_size: 8
+  val_micro_batch_size: 1
+checkpointing:
+  enabled: true
+  save_period: 25
+  keep_top_k: 3
+policy:
+  model_name: /work/base/lightning-30b-a3b-bf16
+  train_global_batch_size: 8
+  train_micro_batch_size: 1
+  max_total_sequence_length: 4096
+  precision: bfloat16
+  dtensor_cfg:
+    enabled: false
+  megatron_cfg:
+    enabled: true
+    bias_activation_fusion: false
+    activation_checkpointing: true
+    peft:
+      enabled: true
+      dim: 16
+      alpha: 32
+      exclude_modules: ['*out_proj*']   # NemotronH's Mamba mixer gives out_proj LoRA no gradient (NVIDIA's note)
+    optimizer:
+      lr: 1.0e-4
+      min_lr: 1.0e-4
+data:
+  train: { dataset_name: squad, split: train }
+  validation: { dataset_name: squad, split: validation }
+cluster:
+  gpus_per_node: 1
+  num_nodes: 1

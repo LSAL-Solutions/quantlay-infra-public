@@ -1,0 +1,146 @@
+# The tensor store (owner 2026-10-08: "migrate the tensors to [TensorStore] … deploy this into the ml workspace for
+# now"): quantmodel's src/tensors on its own image. The site's populations (QUANTLAY_SITE on the producer volume), the
+# engine's game and player tensors (output/: every run of each game's full population, the live inputs, the player and
+# coordinator niches and the other families) and the bus's profiles become zarr v3 arrays under tensorstore/ on the
+# same volume (about 1 GB today); the server reads them out, read-only:
+#   GET /healthz, /v1/catalog, /v1/populations/<gameId>[/columns?keys=…&paths=a:b], /v1/groups/<key>, /zarr/<key>
+# (a TensorStore client opens http://tensorstore-<env>.ml.svc.cluster.local:8080/zarr/population/<gameId>/columns16/
+# with the http kvstore). The migration is idempotent by each population's sha256: it runs before the server starts
+# and every 30 minutes after, so a week's new forecasts reach the store without a hand-run Job.
+# The volume is local-path on spark2 (the overlay names its env's claim), so both pods sit there beside the runs.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tensorstore
+  labels: { app.kubernetes.io/component: tensor-store, app.kubernetes.io/part-of: quantmodel }
+spec:
+  selector: { app.kubernetes.io/component: tensor-store }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tensorstore
+  labels: { app.kubernetes.io/component: tensor-store, app.kubernetes.io/part-of: quantmodel }
+  annotations:
+    quantlay.world/git-repo: LSAL-Solutions/quantmodel
+    quantlay.world/health: /healthz
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/component: tensor-store } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: tensor-store, app.kubernetes.io/part-of: quantmodel }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: spark2 }   # the producer volumes are local-path on spark2
+      tolerations: [{ key: quantlay.world/no-workloads, operator: Equal, value: "true", effect: NoSchedule }]
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: migrate
+          image: registry.local:5000/quantmodel/quantmodel
+          command: [python, -m, src.tensors.migrate]
+          args:
+            - --markets=$(QUANTLAY_SITE)/assets/markets
+            - --readings=$(QUANTLAY_SITE)/assets/reading
+            - --output=/home/leoc619/quantmodel/output
+            - --profiles=/home/leoc619/quantlay_bus/profiles
+            - --root=/home/leoc619/tensorstore
+          envFrom: [{ configMapRef: { name: tensorstore-env } }]
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: work, mountPath: /home/leoc619/quantmodel-data, subPath: quantmodel-data, readOnly: true }
+            - { name: work, mountPath: /home/leoc619/quantlay_bus, subPath: quantlay_bus, readOnly: true }
+            - { name: work, mountPath: /home/leoc619/quantmodel/output, subPath: output, readOnly: true }
+            - { name: work, mountPath: /home/leoc619/tensorstore, subPath: tensorstore }
+            - { name: tmp, mountPath: /tmp }
+      containers:
+        - name: server
+          image: registry.local:5000/quantmodel/quantmodel
+          command: [python, -m, src.tensors.server, --root=/home/leoc619/tensorstore, --port=8080]
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 15 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 15, periodSeconds: 30 }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: work, mountPath: /home/leoc619/tensorstore, subPath: tensorstore, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: producer-work-s2 }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tensorstore-migrate
+  labels: { app.kubernetes.io/component: tensor-store-migrate, app.kubernetes.io/part-of: quantmodel }
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels: { app.kubernetes.io/component: tensor-store-migrate, app.kubernetes.io/part-of: quantmodel }
+        spec:
+          restartPolicy: Never
+          nodeSelector: { kubernetes.io/hostname: spark2 }
+          tolerations: [{ key: quantlay.world/no-workloads, operator: Equal, value: "true", effect: NoSchedule }]
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: migrate
+              image: registry.local:5000/quantmodel/quantmodel
+              command: [python, -m, src.tensors.migrate]
+              args:
+                - --markets=$(QUANTLAY_SITE)/assets/markets
+                - --readings=$(QUANTLAY_SITE)/assets/reading
+                - --output=/home/leoc619/quantmodel/output
+                - --profiles=/home/leoc619/quantlay_bus/profiles
+                - --root=/home/leoc619/tensorstore
+              envFrom: [{ configMapRef: { name: tensorstore-env } }]
+              resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 2Gi } }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              volumeMounts:
+                - { name: work, mountPath: /home/leoc619/quantmodel-data, subPath: quantmodel-data, readOnly: true }
+                - { name: work, mountPath: /home/leoc619/quantlay_bus, subPath: quantlay_bus, readOnly: true }
+                - { name: work, mountPath: /home/leoc619/quantmodel/output, subPath: output, readOnly: true }
+                - { name: work, mountPath: /home/leoc619/tensorstore, subPath: tensorstore }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: work
+              persistentVolumeClaim: { claimName: producer-work-s2 }
+            - name: tmp
+              emptyDir: { sizeLimit: 256Mi }
+---
+# Default deny in ml (platform/ml/10-networkpolicies.yaml); the store answers ml's own pods (runs, code locations),
+# the platform's console and Prometheus, and the harness's agent server, whose agents (quantlay-desk) read it as their
+# /tensors/ mount (HARNESS_TENSORSTORE_URL). It calls nothing (DNS is the namespace's).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: tensorstore }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: tensor-store } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          # an expression, not matchLabels: the overlays' labels rewrite every name in matchLabels to their own
+          podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [agent-server] }] }
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: tensorstore-migrate }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: tensor-store-migrate } }
+  policyTypes: [Ingress, Egress]

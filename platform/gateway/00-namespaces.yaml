@@ -1,0 +1,28 @@
+# The platform's Gateway API: agentgateway's controller in agentgateway-system, and the shared Gateway that
+# answers *.platform.internal in platform-gateway (README.md). Neither is meshed: the first backend, the agent
+# server, runs in agent-harness, which is not meshed either.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentgateway-system
+  annotations:
+    linkerd.io/inject: disabled
+  labels:
+    app.kubernetes.io/part-of: platform-gateway
+    pod-security.kubernetes.io/enforce: restricted
+    quantlay.world/tier: edge
+    quantlay.world/env: shared
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-gateway
+  annotations:
+    linkerd.io/inject: disabled
+  labels:
+    app.kubernetes.io/part-of: platform-gateway
+    pod-security.kubernetes.io/enforce: restricted
+    quantlay.world/tier: edge
+    quantlay.world/env: shared
+    # the agent server admits namespaces with this label on :2026 (platform/agent-harness/12-agent-server.yaml)
+    harness-platform-access: "true"

@@ -1,0 +1,31 @@
+# Who a visitor of the estate console (the live résumé's embed, /visit/) may see, by namespace.
+# THIS IS THE ONE PLACE. After an edit run `python3 platform/estate-visitor/render.py`; CI runs it
+# with --check and fails when its output is stale.
+#
+#   blocked   never visible, whatever else says so. Its RoleBinding is never rendered (the API
+#             server refuses every read the visitor makes there) and the ops service drops it from
+#             the namespace list. To hide a namespace from visitors, add it here.
+#   visible   the namespaces quantlay-ops/estate-visitor may read, each through a RoleBinding to the
+#             read-only ClusterRole estate-visitor-namespace (states and counts: no Secrets, no
+#             ConfigMaps, no logs, no exec, no port-forward). A namespace on neither list is
+#             invisible too, until it is named here.
+blocked:
+  - personal
+visible:
+  - quantlay
+  - quantlay-lab
+  - quantlay-ops
+  - axis-learning
+  - axis-learning-lab
+  - llm
+  - ml
+  - nemo-gym
+  - datalake
+  - agent-harness
+  - harness-sandboxes
+  - shared-services
+  - flux-system
+  - arc-systems
+  - arc-runners
+  - linkerd
+  - kube-system

@@ -1,0 +1,39 @@
+# lab = namespace quantlay-lab: one cell, no tunnel (LAN NodePort 31581 until the owner routes a lab
+# hostname), no mirror: the app reads lab's backend (nginx-lab.yaml); the old data backend, the report
+# datastore and the session service were retired 2026-10-12.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: quantlay-lab
+resources:
+  - ../../base
+images:
+  - name: registry.local:5000/quantlay/web
+    digest: sha256:db7b6fa009b74d74d4abe8c3c5814a581a57f1a2582b978fdfd44c960e09606d  # tree 66014f3aa4ea0dba850e9fa578022c6e7457289c
+replicas:
+  - name: quantlay-web
+    count: 1
+patches:
+  # nginx reads its config once: a route change rolls the cells.
+  - target: { kind: Deployment, name: quantlay-web }
+    patch: |
+      - op: add
+        path: /spec/template/metadata/annotations/quantlay.world~1nginx-config
+        value: "2026-10-12 the report datastore retired: /rest/v1, /realtime/v1 answer 410"
+  - path: nginx-lab.yaml                                # the lab routes (strategic merge on the ConfigMap)
+  - target: { kind: Deployment, name: quantlay-web }
+    patch: |
+      - op: remove
+        path: /spec/template/spec/initContainers/0      # mirror: the data roots come from quantlay-data
+      - op: replace
+        path: /spec/template/spec/volumes/0             # the published tree is not on disk in lab
+        value: { name: published, emptyDir: {} }
+  - target: { kind: Service, name: quantlay-web }
+    patch: |
+      - op: replace
+        path: /spec/ports/0/nodePort
+        value: 31581
+  - target: { kind: PodDisruptionBudget, name: quantlay-web }
+    patch: |
+      - op: replace
+        path: /spec/minAvailable
+        value: 0

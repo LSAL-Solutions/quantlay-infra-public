@@ -1,0 +1,46 @@
+# The database's roles and schema (quantlay backend/db): roles.sql on every run (roles, their logins, Realtime's
+# schemas, the database's environment), then each numbered migration not yet applied, each in one transaction. The SQL
+# is in the backend image, so a new image (its digest, proposed by CI) is a new Job: Flux recreates it (force: a Job's
+# template is immutable). Rotating a password: change it in OpenBao (credentials.sh), wait for the Secret, delete this
+# Job; Flux runs it again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: quantlay-backend-migrate
+  labels: { app.kubernetes.io/name: quantlay-backend-migrate, app.kubernetes.io/component: backend }
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+    quantlay.world/manifest: apps/quantlay-backend/base/migrate.yaml
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-migrate, app.kubernetes.io/component: backend }
+    spec:
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: migrate
+          image: registry.local:5000/quantlay/backend
+          args: [migrate]
+          envFrom: [{ secretRef: { name: quantlay-backend-db } }]
+          env:
+            - { name: PGHOST, value: quantlay-backend-db }
+            - { name: PGUSER, value: postgres }
+            - { name: PGDATABASE, value: quantlay }
+            - { name: QUANTLAY_ENVIRONMENT, value: lab }   # the overlay's
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: POSTGRES_PASSWORD } }
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }

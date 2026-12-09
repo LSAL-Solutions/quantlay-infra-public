@@ -1,0 +1,33 @@
+# Template for a namespace that consumes secrets (fill NAMESPACE; the OpenBao role has the same name).
+# Roles exist for: quantlay (quantlay/prod), quantlay-lab (quantlay/lab), quantlay-sources
+# (quantlay/sources), quantlay-ops (platform/ops), llm (models/shared), axis-learning (axis/prod),
+# axis-learning-lab (axis/lab), personal (personal/prod), agent-harness (two platform/ops objects:
+# policies/agent-harness-read.hcl), langfuse (platform/ops/langfuse/*: policies/langfuse-read.hcl). Add a role + policy for a new one.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: secrets-reader, namespace: NAMESPACE }
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: { name: openbao, namespace: NAMESPACE }
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: NAMESPACE
+          serviceAccountRef: { name: secrets-reader }
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: EXAMPLE, namespace: NAMESPACE }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: EXAMPLE, creationPolicy: Owner }
+  dataFrom:
+    - extract: { key: TEAM/ENV/EXAMPLE }   # every field of the object becomes a Secret key

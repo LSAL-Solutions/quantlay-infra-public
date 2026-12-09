@@ -1,0 +1,80 @@
+# NATS 2.15 with JetStream (chart nats/nats 2.15.0): the platform's event, KV and object backbone.
+# Owner 2026-10-01: reinstall; one server per node with spark2 voter-only (it tolerates its
+# no-workloads taint, holds R3 replicas and votes, takes no clients: see 20-client-service.yaml);
+# live game state reaches prod through JetStream KV. Host network so the cluster routes run on the
+# fabric node IPs (the headless service resolves to them); JetStream file store on local NVMe
+# (local-path PVC), memory store off; accounts SYS/LAB/PROD/SOURCES from the bcrypt include that
+# credentials.sh renders into OpenBao → Secret nats-auth; exporter on :7777; memory capped with a
+# Go memory limit under the cgroup limit. Images from registry.local (IMAGES.md).
+#
+#   helm upgrade --install nats nats/nats --version 2.15.0 -n infra -f values.yaml
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+  jetstream:
+    enabled: true
+    fileStore:
+      enabled: true
+      dir: /data
+      maxSize: 18Gi
+      pvc:
+        enabled: true
+        size: 20Gi
+        storageClassName: local-path
+    memoryStore:
+      enabled: false
+  monitor:
+    enabled: true
+  merge:
+    max_connections: 4000
+    max_payload: 8388608   # bytes; a quoted size string fails the server parser
+    zz$include: ../nats-auth/auth.conf   # resolved relative to the config dir; a subPath file cannot sit inside the ConfigMap mount
+container:
+  image:
+    repository: registry.local:5000/nats
+    tag: 2.15.0-alpine
+  env:
+    GOMEMLIMIT: 1536MiB
+  merge:
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { memory: 2Gi }
+  patch:
+    - op: add
+      path: /volumeMounts/-
+      value: { name: nats-auth, mountPath: /etc/nats-auth, readOnly: true }
+reloader:
+  image:
+    repository: registry.local:5000/natsio/nats-server-config-reloader
+    tag: 0.23.0
+promExporter:
+  enabled: true
+  image:
+    repository: registry.local:5000/natsio/prometheus-nats-exporter
+    tag: 0.20.1
+service:
+  enabled: false        # clients use the voter-only Service in 20-client-service.yaml
+podTemplate:
+  merge:
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      tolerations:
+        - { key: quantlay.world/no-workloads, operator: Exists, effect: NoSchedule }
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: nats, app.kubernetes.io/component: nats }
+  patch:
+    - op: add
+      path: /spec/volumes/-
+      value: { name: nats-auth, secret: { secretName: nats-auth } }
+natsBox:
+  enabled: true
+  container:
+    image:
+      repository: registry.local:5000/natsio/nats-box
+      tag: 0.19.7

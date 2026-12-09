@@ -1,0 +1,280 @@
+# The training runs (owner 2026-10-05): one CronJob per recipe, every one suspended until a cadence is chosen.
+# A cadence is a one-line PR (suspend: false, and the schedule); a single run is
+#   kubectl -n nemo-gym create job --from=cronjob/<recipe> <recipe>-$(date +%s)
+# and it still keeps the night window (run.sh). Runs land on spark3 at priority training-batch: they move
+# Super aside (llm-yields) and give way to the weekly refit and every service (platform/nemo-gym).
+---
+# The smoke run: NeMo RL's single-node NeMo Gym sanity tests on the GB10.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gym-sanity
+  labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: gym-sanity }
+spec:
+  schedule: "0 1 * * *"                 # the window opens (run.sh holds the window either way)
+  timeZone: America/New_York
+  suspend: true                         # no cadence yet: unsuspend to run nightly, or make a Job from this by hand
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 21600        # the window's six hours: a hard stop behind run.sh's own deadline
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: gym-sanity }
+          annotations: { linkerd.io/inject: disabled }
+        spec:
+          restartPolicy: Never
+          priorityClassName: training-batch   # moves Super aside; gives way to the refit and every service
+          runtimeClassName: nvidia
+          nodeSelector: { kubernetes.io/hostname: spark3 }
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          terminationGracePeriodSeconds: 300  # room to save a checkpoint when evicted
+          containers:
+            - name: train
+              image: nemo-rl
+              command: [bash, /runner/run.sh]
+              env:
+                - { name: RECIPE, value: gym-sanity }
+                - { name: RUN, value: gym-sanity-1 }            # the same name resumes across nights; a new one starts afresh
+                - { name: IMAGE_DIGEST, value: "nvcr.io/nvidia/nemo-rl@sha256:b07327990c157877d84c91e53294dd95eed9442de892e7b8f0e8eda5c9425c25" }
+                - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+                - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+                - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+              envFrom:
+                - secretRef: { name: s3-training, optional: true }   # the lake, once the owner's bootstraps have run
+              # The image runs as root and keeps its venvs under /opt (NeMo RL's Dockerfile); no privilege beyond that.
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+              resources:
+                requests: { cpu: "8", memory: 32Gi }
+                limits: { memory: 64Gi }
+              volumeMounts:
+                - { name: runner, mountPath: /runner, readOnly: true }
+                - { name: recipe, mountPath: /recipe, readOnly: true }
+                - { name: work, mountPath: /work }
+                - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+                - { name: dshm, mountPath: /dev/shm }
+          volumes:
+            - name: runner
+              configMap: { name: nemo-gym-runner, defaultMode: 0555 }
+            - name: recipe
+              configMap: { name: recipe-gym-sanity }
+            - name: work
+              persistentVolumeClaim: { claimName: nemo-gym-work }
+            - name: hf-hub
+              hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+            - name: dshm
+              emptyDir: { medium: Memory, sizeLimit: 16Gi }   # Ray's object store
+---
+# LoRA SFT of Lightning from its bf16 base: about 66 GB of weights (bf16 under Megatron), LoRA and activations under checkpointing.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: lightning-lora-sft
+  labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: lightning-lora-sft }
+spec:
+  schedule: "0 1 * * *"                 # the window opens (run.sh holds the window either way)
+  timeZone: America/New_York
+  suspend: true                         # no cadence yet: unsuspend to run nightly, or make a Job from this by hand
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 21600        # the window's six hours: a hard stop behind run.sh's own deadline
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: lightning-lora-sft }
+          annotations: { linkerd.io/inject: disabled }
+        spec:
+          restartPolicy: Never
+          priorityClassName: training-batch   # moves Super aside; gives way to the refit and every service
+          runtimeClassName: nvidia
+          nodeSelector: { kubernetes.io/hostname: spark3 }
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          terminationGracePeriodSeconds: 300  # room to save a checkpoint when evicted
+          containers:
+            - name: train
+              image: nemo-rl
+              command: [bash, /runner/run.sh]
+              env:
+                - { name: RECIPE, value: lightning-lora-sft }
+                - { name: RUN, value: lightning-lora-sft-1 }            # the same name resumes across nights; a new one starts afresh
+                - { name: IMAGE_DIGEST, value: "nvcr.io/nvidia/nemo-rl@sha256:b07327990c157877d84c91e53294dd95eed9442de892e7b8f0e8eda5c9425c25" }
+                - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+                - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+                - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+              envFrom:
+                - secretRef: { name: s3-training, optional: true }   # the lake, once the owner's bootstraps have run
+              # The image runs as root and keeps its venvs under /opt (NeMo RL's Dockerfile); no privilege beyond that.
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+              resources:
+                requests: { cpu: "16", memory: 90Gi }
+                limits: { memory: 110Gi }
+              volumeMounts:
+                - { name: runner, mountPath: /runner, readOnly: true }
+                - { name: recipe, mountPath: /recipe, readOnly: true }
+                - { name: work, mountPath: /work }
+                - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+                - { name: dshm, mountPath: /dev/shm }
+          volumes:
+            - name: runner
+              configMap: { name: nemo-gym-runner, defaultMode: 0555 }
+            - name: recipe
+              configMap: { name: recipe-lightning-lora-sft }
+            - name: work
+              persistentVolumeClaim: { claimName: nemo-gym-work }
+            - name: hf-hub
+              hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+            - name: dshm
+              emptyDir: { medium: Memory, sizeLimit: 16Gi }   # Ray's object store
+---
+# LoRA SFT of Nano Omni from its bf16 base: about 66 GB of weights, LoRA on the language model, activations under checkpointing.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: omni-vlm-lora-sft
+  labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: omni-vlm-lora-sft }
+spec:
+  schedule: "0 1 * * *"                 # the window opens (run.sh holds the window either way)
+  timeZone: America/New_York
+  suspend: true                         # no cadence yet: unsuspend to run nightly, or make a Job from this by hand
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 21600        # the window's six hours: a hard stop behind run.sh's own deadline
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: training, quantlay.world/recipe: omni-vlm-lora-sft }
+          annotations: { linkerd.io/inject: disabled }
+        spec:
+          restartPolicy: Never
+          priorityClassName: training-batch   # moves Super aside; gives way to the refit and every service
+          runtimeClassName: nvidia
+          nodeSelector: { kubernetes.io/hostname: spark3 }
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          terminationGracePeriodSeconds: 300  # room to save a checkpoint when evicted
+          containers:
+            - name: train
+              image: nemo-rl
+              command: [bash, /runner/run.sh]
+              env:
+                - { name: RECIPE, value: omni-vlm-lora-sft }
+                - { name: RUN, value: omni-vlm-lora-sft-1 }            # the same name resumes across nights; a new one starts afresh
+                - { name: IMAGE_DIGEST, value: "nvcr.io/nvidia/nemo-rl@sha256:b07327990c157877d84c91e53294dd95eed9442de892e7b8f0e8eda5c9425c25" }
+                - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+                - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+                - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+              envFrom:
+                - secretRef: { name: s3-training, optional: true }   # the lake, once the owner's bootstraps have run
+              # The image runs as root and keeps its venvs under /opt (NeMo RL's Dockerfile); no privilege beyond that.
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+              resources:
+                requests: { cpu: "16", memory: 90Gi }
+                limits: { memory: 110Gi }
+              volumeMounts:
+                - { name: runner, mountPath: /runner, readOnly: true }
+                - { name: recipe, mountPath: /recipe, readOnly: true }
+                - { name: work, mountPath: /work }
+                - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+                - { name: dshm, mountPath: /dev/shm }
+          volumes:
+            - name: runner
+              configMap: { name: nemo-gym-runner, defaultMode: 0555 }
+            - name: recipe
+              configMap: { name: recipe-omni-vlm-lora-sft }
+            - name: work
+              persistentVolumeClaim: { claimName: nemo-gym-work }
+            - name: hf-hub
+              hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+            - name: dshm
+              emptyDir: { medium: Memory, sizeLimit: 16Gi }   # Ray's object store
+---
+# The datasets into the lake: every catalog entry (datasets/catalog.json) the lake does not hold yet, at its
+# pinned revision, into datasets-raw/<name>/<revision>/ exactly as published, SOURCE.json last. No GPU and no
+# window: it only downloads and uploads. Suspended like the recipes; by hand (ONLY narrows it to some names):
+#   kubectl -n nemo-gym create job --from=cronjob/dataset-fetch dataset-fetch-$(date +%s)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dataset-fetch
+  labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: dataset-fetch }
+spec:
+  schedule: "30 0 * * 0"
+  timeZone: America/New_York
+  suspend: true                         # a new catalog entry is fetched by hand, or weekly once unsuspended
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 14400
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: nemo-gym, app.kubernetes.io/component: dataset-fetch }
+          annotations: { linkerd.io/inject: disabled }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: fetch
+              image: docker.io/library/python@sha256:02108f5d322dd89f1c9e552442c25acb0543dfdbc455693a5599624f20d9155d   # 3.12-slim
+              command: [sh, -c]
+              args:
+                - pip install --quiet --no-cache-dir --disable-pip-version-check --target /tmp/py boto3==1.43.108 huggingface-hub==2.1.1 && exec python /fetch/fetch.py
+              env:
+                - { name: PYTHONPATH, value: /tmp/py }
+                - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                - { name: HOME, value: /tmp }
+                - { name: STAGING, value: /staging }
+                - { name: HF_HOME, value: /staging/.hf }
+                - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+                - { name: ONLY, value: "" }      # names, space separated, to fetch only some
+              envFrom:
+                - secretRef: { name: s3-dataset-fetch }   # writes datasets-raw, nothing else
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: "1", memory: 1Gi }
+                limits: { memory: 4Gi }
+              volumeMounts:
+                - { name: fetch, mountPath: /fetch, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+                - { name: staging, mountPath: /staging }
+          volumes:
+            - name: fetch
+              configMap: { name: dataset-fetch }
+            - name: tmp
+              emptyDir: { sizeLimit: 2Gi }
+            - name: staging
+              emptyDir: { sizeLimit: 40Gi }   # one dataset at a time; the largest so far is 2 GB

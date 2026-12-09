@@ -1,0 +1,16 @@
+# Axis Learning's namespaces (prod axis-learning, lab axis-learning-lab): policies, the web app's data
+# volumes, Postgres (+ nightly dumps), Supabase Realtime (live updates), the OpenBao-backed secrets, the LAN DNS and the public edge
+# (Cloudflare tunnels, 60-cloudflared.yaml). The web app itself
+# is apps/axis-web, Flux Kustomizations axis-web-prod and axis-web-lab, promoted by the axis-study
+# repository's CI (development → lab, main → prod). Formerly platform/home.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespaces.yaml
+  - 10-networkpolicies.yaml
+  - 20-data.yaml
+  - 40-postgres.yaml
+  - 41-postgres-dump.yaml
+  - 45-realtime.yaml
+  - 50-secrets.yaml
+  - 60-cloudflared.yaml

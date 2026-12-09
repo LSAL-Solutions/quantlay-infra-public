@@ -1,0 +1,16 @@
+# spark2 only: talk to spark3 from the node IP (10.10.12.2) that its etcd/k3s certificates carry,
+# not from the link address 10.10.13.1, which spark3's etcd rejects ("does not match any of
+# DNSNames"). A runtime `ip route replace` used to be redone by hand after every reboot.
+# Superseded by the netplan `from:` routes when the fabric triangle lands (plan Phase 4).
+[Unit]
+Description=Pin spark2's source address toward spark3 to its node IP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ip route replace 10.10.13.0/30 dev enp1s0f0np0 proto kernel scope link src 10.10.12.2
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

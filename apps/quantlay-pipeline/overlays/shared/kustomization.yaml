@@ -1,0 +1,15 @@
+# The producer pipeline's code location, ONE for lab and prod (Flux Kustomization `quantlay-pipeline`, namespace ml).
+# The digest is the quantlay backend repository's `pipeline` image (backend/Dockerfile target pipeline, built by
+# .github/workflows/backend.yml on every main merge); it is bumped here by pull request until quantlay's CI proposes it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+resources: [../../base]
+images:
+  - name: registry.local:5000/quantlay/pipeline
+    digest: sha256:c21f285299f2078189d02136c1f3156b46a800454379de2e1400c10e03757706  # quantlay main c3d1aff (#126: SQLAlchemy below 2.1)
+replacements:
+  - source: { kind: Deployment, name: quantlay-pipeline, fieldPath: "spec.template.spec.containers.[name=code].image" }
+    targets:
+      - select: { kind: Deployment, name: quantlay-pipeline }
+        fieldPaths: ["spec.template.spec.containers.[name=code].env.[name=DAGSTER_CURRENT_IMAGE].value"]

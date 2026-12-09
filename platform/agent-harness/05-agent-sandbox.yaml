@@ -1,0 +1,88 @@
+# The harness's code sandboxes on agent-sandbox (platform/agent-sandbox): a template and a warm pool in
+# harness-sandboxes. The agent server claims them from the pool with k8s-agent-sandbox 1.x (SandboxClaim, warmPoolRef
+# harness-python) and reaches sandboxd by pod IP, REST on 8080 and gRPC on 9090. Each pod runs images/harness-sandbox
+# (Python plus sandboxd v1.0.5), under the namespace's restricted Pod Security profile.
+#
+# The agent server claims one per team and six-hour window (harness.sandbox, agent-harness
+# backend/claims.py TeamSandbox), which the team's agents share for that window and the next. Every served agent has
+# harness.sandbox (owner 2026-10-10: every team needs execute to evaluate the harness), so the ten teams can hold up to
+# twenty at once across two windows (its fetch_repository
+# downloads a repository from GitHub itself and sends the files in, so the sandbox still needs no egress). The
+# workspace is sized for that: a few repositories at once (quantlay's files are about 230 MB) and the archive one
+# arrives in.
+#
+# Network: the template states its policy. With none, the controller would apply its default, which allows egress
+# to the public internet, and NetworkPolicies add up. Here only the agent server reaches sandboxd's ports, and there
+# is no egress at all; harness-default-deny (00-sandbox.yaml) selects these pods too, by their label.
+#
+# Budget: harness-sandbox-budget (00-sandbox.yaml) counts the pool's idle pods. Each pod asks 100m and 128Mi and is
+# limited to 500m, 1Gi and 5Gi of ephemeral storage (a 4Gi workspace and a 256Mi /tmp), so the quota's 24 pods fit
+# its CPU and memory exactly.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: harness-python
+  namespace: harness-sandboxes
+spec:
+  networkPolicyManagement: Managed
+  networkPolicy:
+    ingress:
+      - from:
+          - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-harness}}
+            podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [agent-server]}]}
+        ports: [{protocol: TCP, port: 8080}, {protocol: TCP, port: 9090}]
+    # No egress rules: with Managed and a networkPolicy given, an empty egress list blocks all egress.
+  envVarsInjectionPolicy: Disallowed       # a claim can't put environment (or a secret) into a sandbox
+  volumeClaimTemplatesPolicy: Disallowed   # no claim-made volumes until the harness needs them
+  podTemplate:
+    metadata:
+      labels: {app.kubernetes.io/name: agent-harness-sandbox}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: sandbox
+          image: registry.local:5000/harness-sandbox   # pinned by digest in kustomization.yaml (images/harness-sandbox)
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+          ports:
+            - {name: rest, containerPort: 8080, protocol: TCP}
+            - {name: grpc, containerPort: 9090, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /v1/health, port: rest}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 5Gi}
+          volumeMounts:
+            - {name: workspace, mountPath: /workspace}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: workspace          # sandboxd's root: every file call is confined to it
+          emptyDir: {sizeLimit: 4Gi}
+        - name: tmp                # scratch and Deep Agents' captured tool output
+          emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: harness-python
+  namespace: harness-sandboxes
+spec:
+  replicas: 2
+  sandboxTemplateRef: {name: harness-python}

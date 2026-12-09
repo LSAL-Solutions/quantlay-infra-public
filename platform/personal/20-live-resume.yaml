@@ -1,0 +1,76 @@
+# The live résumé's server (LSAL-Solutions/live-resume; its docs/DEPLOY.md): Astro on Node, pages prerendered, and Ask
+# through /api/agent on the server, to the agent resume-ask on the harness's agent server with the live-resume key
+# (Secret live-resume, from OpenBao kv/personal/prod/live-resume). Nothing about visitors is stored; the filesystem is
+# read-only.
+#
+# The Lab (/lab, owner 2026-12-08): Claude Haiku 5.5 and Super side by side on the agent server's two eval arms, public
+# behind Cloudflare Turnstile. It keeps one thing: Haiku's spend for the UTC day, in the agent server's store (the site's
+# platform key, namespace resume-visitors/site-lab/spend, one row per site process), because the pod has no volume and every
+# merge to main replaces it. It reads Prometheus (PROMETHEUS_URL below) for Super's serving numbers. The Turnstile pair is
+# in the Secret: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, fields of the same OpenBao object (see 50-secrets.yaml).
+# One replica: the Lab's limits and slots are counted in the process.
+#
+# The image is built by hand from the repository's main until it has CI:
+#   docker build -t registry.local:5000/personal/live-resume:0.1.0 . && docker push …
+# then `kubectl -n personal rollout restart deploy/live-resume` (the tag is pulled on every start).
+# One replica: the console proxy's per-visitor limit is counted in the process.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-resume
+  namespace: personal
+  labels: { app.kubernetes.io/name: live-resume, app.kubernetes.io/part-of: personal }
+  annotations: { quantlay.world/health: /, quantlay.world/git-repo: LSAL-Solutions/live-resume }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: live-resume }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: live-resume, app.kubernetes.io/part-of: personal }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: site
+          image: registry.local:5000/personal/live-resume:0.1.0
+          imagePullPolicy: Always
+          envFrom:
+            - secretRef: { name: live-resume, optional: true }   # ESTATE_TOKEN_KEY (the estate's visitor tokens), and the Ask key below
+          env:
+            # the estate console's visitor port, the résumé's only way into quantlay-ops (platform/estate-visitor):
+            # /console/ proxies the visitor build and /console/api/ the visitor API, both behind :8081
+            - { name: ESTATE_VISITOR_URL, value: "http://estate-console.quantlay-ops.svc.cluster.local:8081/visit/" }
+            - { name: ESTATE_VISITOR_API, value: "http://estate-console.quantlay-ops.svc.cluster.local:8081/visit/api/" }
+            # Ask on the harness's agent server (agent-harness/12-agent-server.yaml), by its private name: the agent
+            # resume-ask in tenant resume-visitors. The key is the résumé's platform key, which the server accepts by
+            # its SHA-256 (the property keeps its first name, HARNESS_GATEWAY_KEY, in OpenBao).
+            - { name: AGENT_SERVER_URL, value: "http://agent-server.harness.internal:2026" }
+            - name: AGENT_SERVER_KEY
+              valueFrom: { secretKeyRef: { name: live-resume, key: HARNESS_GATEWAY_KEY, optional: true } }
+            - { name: AGENT_ASK_ID, value: resume-ask }
+            # where an Ask answer's trace opens (live-resume#70): Langfuse's public address and the project the agent
+            # server sends to (platform/langfuse, project agent-harness); the page adds the run's trace id. Not a secret.
+            - { name: LANGFUSE_TRACES_URL, value: "https://langfuse.ctechgrp.com/project/agent-harness/traces" }
+            # the Lab's serving numbers: the cluster's Prometheus (quantlay-ops; its API is under /prom/), through the one
+            # fixed list of queries in src/lib/lab/sparks.ts
+            - { name: PROMETHEUS_URL, value: "http://prometheus.quantlay-ops.svc.cluster.local:9090/prom" }
+          ports: [{ name: http, containerPort: 4321 }]
+          readinessProbe: { httpGet: { path: /, port: http }, periodSeconds: 10, failureThreshold: 3 }
+          livenessProbe: { httpGet: { path: /, port: http }, initialDelaySeconds: 10, periodSeconds: 30, failureThreshold: 3 }
+          resources: { requests: { cpu: 50m, memory: 96Mi }, limits: { memory: 384Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: live-resume
+  namespace: personal
+  labels: { app.kubernetes.io/name: live-resume, app.kubernetes.io/part-of: personal }
+spec:
+  selector: { app.kubernetes.io/name: live-resume }
+  ports: [{ name: http, port: 4321, targetPort: http }]

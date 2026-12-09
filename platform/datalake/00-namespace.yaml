@@ -1,0 +1,12 @@
+# The data lake (owner direction 2026-10-02, relayed by the app session; replaces the planned
+# quantlay-sources): the shared home for data, raw and curated, read by ml, lab and prod. An
+# S3-compatible store (Garage) on spark1 + spark3 and the source pollers that fill it. Nothing on spark2.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: datalake
+  labels:
+    quantlay.world/env: shared                    # serves lab and prod alike
+    quantlay.world/tier: datalake
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

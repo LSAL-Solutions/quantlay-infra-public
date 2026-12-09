@@ -1,0 +1,283 @@
+# The estate console: the Flutter build behind nginx; /api/ proxies to the ops service by its
+# pinned ClusterIP so the pod starts without DNS. /visit/ is the same build as a visitor sees it
+# (read-only, the live résumé's embed): on :8080 behind the owner's Access (a preview), and on :8081
+# for the résumé's server, which serves it at /console/ and adds a visitor token to every request.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: estate-console-nginx
+  namespace: quantlay-ops
+data:
+  # The visitor view's response headers: framed only by the live résumé (it serves /visit/ from its
+  # own origin, so 'self') and its local dev servers; no referrer leaves; nothing sets a cookie.
+  # The résumé's dev server and its public hostname (https://lcoleman.myliveresi.com, platform/personal/60-cloudflared.yaml).
+  visit-headers.conf: |
+    add_header Content-Security-Policy "frame-ancestors 'self' http://localhost:3000 https://lcoleman.myliveresi.com" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Content-Type-Options "nosniff" always;
+  # The visitor port: what the live résumé's server forwards (personal → :8081 is the only path in,
+  # platform/personal/10-networkpolicies.yaml). It serves /visit/ and /visit/api/ and nothing else; the
+  # résumé presents them at /console/ and /console/api/ with a token it signs per visitor.
+  visit.conf: |
+    server {
+      listen 8081;
+      server_name _;
+      root /usr/share/nginx/html;
+      location = /healthz { access_log off; return 200 "ok\n"; }
+      # ---- the visitor view (the live résumé's embed): the same build under /visit/, read-only ----
+      location = /visit { absolute_redirect off; return 301 /visit/; }
+      location ^~ /visit/api/ {
+        limit_except GET { deny all; }
+        # never an owner identity on the visitor port: only the résumé's bearer token gets in
+        proxy_set_header Cf-Access-Jwt-Assertion "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie "";
+        proxy_pass http://quantlay-ops.quantlay-ops.svc.cluster.local:8710/visit/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_hide_header Set-Cookie;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-store" always;
+      }
+      location = /visit/ {
+        rewrite ^ /index.html break;
+        # re-based relatively (the résumé serves it at /console/, the owner's preview at /visit/) and marked as
+        # the visitor view, which the app reads from this tag wherever it is served
+        sub_filter '<base href="/">' '<base href="./"><meta name="estate-mode" content="visitor">';
+        sub_filter_once on;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-cache" always;
+      }
+      # the app bundle, revalidated on every load (see the :8080 server): private keeps Cloudflare out
+      location = /visit/main.dart.js {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "private, no-cache" always;
+      }
+      location ~ ^/visit/(flutter_bootstrap\.js|flutter_service_worker\.js|version\.json)$ {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-store" always;
+      }
+      location /visit/ {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-cache" always;
+      }
+      location / { return 404; }
+    }
+  default.conf: |
+    server {
+      listen 8080;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+      location = /healthz { access_log off; return 200 "ok\n"; }
+      location = /readyz { access_log off; return 200 "ok\n"; }
+      # ---- the visitor view (the live résumé's embed): the same build under /visit/, read-only ----
+      location = /visit { absolute_redirect off; return 301 /visit/; }
+      location ^~ /visit/api/ {
+        limit_except GET { deny all; }
+        # the owner previewing the visitor view: their Access identity rides along (the ops service
+        # then shows exactly what a visitor sees, read as estate-visitor all the same)
+        proxy_set_header Cf-Access-Jwt-Assertion $http_cf_access_jwt_assertion;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie "";
+        proxy_pass http://quantlay-ops.quantlay-ops.svc.cluster.local:8710/visit/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_hide_header Set-Cookie;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-store" always;
+      }
+      location = /visit/ {
+        rewrite ^ /index.html break;
+        # re-based relatively (the résumé serves it at /console/, the owner's preview at /visit/) and marked as
+        # the visitor view, which the app reads from this tag wherever it is served
+        sub_filter '<base href="/">' '<base href="./"><meta name="estate-mode" content="visitor">';
+        sub_filter_once on;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-cache" always;
+      }
+      # the app bundle, revalidated on every load (see the :8080 server): private keeps Cloudflare out
+      location = /visit/main.dart.js {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "private, no-cache" always;
+      }
+      location ~ ^/visit/(flutter_bootstrap\.js|flutter_service_worker\.js|version\.json)$ {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-store" always;
+      }
+      location /visit/ {
+        rewrite ^/visit/(.*)$ /$1 break;
+        include /etc/nginx/visit-headers.conf;
+        add_header Cache-Control "no-cache" always;
+      }
+      # The Work board: NpgsqlRest over the harness's Postgres (agent-harness docs/BOARD.md). It takes the person
+      # making a change from X-Work-Actor, which this proxy alone sets: from the identity Cloudflare Access
+      # signed in, over anything the client sent (owner 2026-10-07; platform/agent-harness/30-work-api.yaml admits
+      # only this pod). /api/work/changes waits up to 55 s for a change.
+      location = /api/work {
+        proxy_set_header X-Work-Actor $http_cf_access_authenticated_user_email;
+        proxy_set_header Cf-Access-Jwt-Assertion "";
+        proxy_set_header Cookie "";
+        proxy_pass http://work-api.harness.internal:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 70s;
+        add_header Cache-Control "no-store" always;
+      }
+      location ^~ /api/work/ {
+        proxy_set_header X-Work-Actor $http_cf_access_authenticated_user_email;
+        proxy_set_header Cf-Access-Jwt-Assertion "";
+        proxy_set_header Cookie "";
+        proxy_pass http://work-api.harness.internal:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 70s;
+        add_header Cache-Control "no-store" always;
+      }
+      location ^~ /api/ {
+        # the owner's Cloudflare Access identity rides to the ops API, which validates it on writes
+        proxy_set_header Cf-Access-Jwt-Assertion $http_cf_access_jwt_assertion;
+        proxy_pass http://quantlay-ops.quantlay-ops.svc.cluster.local:8710/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3600s;
+      }
+      # Prometheus for the owner, under the same Access gate (its UI is served with route-prefix /prom/).
+      # Prometheus lifecycle endpoints (reload/quit) are never reachable through the console
+      location ^~ /prom/-/ { return 403; }
+      location ^~ /prom/ {
+        proxy_pass http://prometheus.quantlay-ops.svc.cluster.local:9090;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 120s;
+      }
+      location = /flutter_bootstrap.js { add_header Cache-Control "no-store" always; }
+      location = /flutter_service_worker.js { add_header Cache-Control "no-store" always; }
+      location = /version.json { add_header Cache-Control "no-store" always; }
+      # The app bundle keeps its name across releases, so it must be revalidated on every load. "no-cache"
+      # alone is not enough through Cloudflare: it caches .js by extension and rewrites the browser header
+      # to its 4-hour default, so a merged release stayed invisible for up to 4 h (owner 2026-10-06:
+      # "merged looks the same"). "private" keeps Cloudflare out; the ETag makes the revalidation a 304.
+      location = /main.dart.js { add_header Cache-Control "private, no-cache" always; }
+      location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-cache" always;
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: estate-console
+  namespace: quantlay-ops
+spec:
+  type: ClusterIP   # tunnel + Cloudflare Access only (owner 2026-10-02); the LAN NodePort bypassed Access
+  selector:
+    app.kubernetes.io/name: estate-console
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+    - name: visit                      # the visitor view, for the live résumé's server only
+      port: 8081
+      targetPort: 8081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: estate-console
+  namespace: quantlay-ops
+  labels:
+    app.kubernetes.io/name: estate-console
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: estate-console
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: estate-console
+      annotations:
+        quantlay.world/nginx-conf: "2026-10-07 work-api"   # subPath mounts never refresh: a new value here rolls the pod
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      hostAliases:
+        - ip: 10.43.1.11
+          hostnames: [quantlay-ops.quantlay-ops.svc.cluster.local]
+        - ip: 10.43.1.13
+          hostnames: [prometheus.quantlay-ops.svc.cluster.local]
+        - ip: 10.43.1.30
+          hostnames: [work-api.harness.internal]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [spark3, spark1]
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: registry.local:5000/quantlay/estate-console   # digest: kustomization.yaml images (CI promotes it)
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+            - containerPort: 8081
+              name: visit
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+            - name: conf
+              mountPath: /etc/nginx/conf.d/visit.conf
+              subPath: visit.conf
+              readOnly: true
+            - name: conf
+              mountPath: /etc/nginx/visit-headers.conf
+              subPath: visit-headers.conf
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: conf
+          configMap:
+            name: estate-console-nginx

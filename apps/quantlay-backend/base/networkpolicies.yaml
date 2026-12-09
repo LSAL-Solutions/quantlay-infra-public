@@ -1,0 +1,146 @@
+# Who reaches the backend, and what it reaches, in either namespace (lab denies by default and prod doesn't, so each
+# policy carries its own DNS and probe rules). Ports are pods' ports. Peers outside the namespace by expressions, not
+# matchLabels (an overlay's labels would rewrite those). Nothing here reaches the host: the public internet only, on
+# HTTPS, never a private range.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-backend-db
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [backend] }] }
+        # the agent server publishes the research team's reports (report_writer: writer.publish_game_report)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [agent-server] }] }
+        # the engines hand over their completions (tensorlens_engine, hypervolume_engine:
+        # forecasting.receive_engine_completion); the producer pipeline's runs load the league and the markets
+        # (reference_worker, odds_worker: quantlay pipeline-db-publisher)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ml } }
+          podSelector:
+            matchExpressions:
+              - { key: quantlay.world/component, operator: In, values: [tensorlens-db-publisher, hypervolume-db-publisher, pipeline-db-publisher] }
+              - { key: quantlay.world/env, operator: In, values: [lab] }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - from:                                                      # kubelet probes come from each node's cni0
+        - ipBlock: { cidr: 10.42.0.0/16 }
+      ports: [{ protocol: TCP, port: 5432 }]
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-backend-rest
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-web] }] }
+        # the research team reads the research inputs and the game's views
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [agent-server] }] }
+        # the env's quantmodel code location: its pre-kickoff sensor reads api.games (anonymous)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ml } }
+          podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/component, operator: In, values: [code-location] }
+              - { key: quantlay.world/env, operator: In, values: [lab] }
+        # the env's hypervolume publish runs: the week run reads api.game_markets (anonymous)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ml } }
+          podSelector:
+            matchExpressions:
+              - { key: quantlay.world/component, operator: In, values: [hypervolume-db-publisher] }
+              - { key: quantlay.world/env, operator: In, values: [lab] }
+      ports: [{ protocol: TCP, port: 3000 }]
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]
+      ports: [{ protocol: TCP, port: 3001 }]
+  egress:
+    - to: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-backend-db] }] } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-backend-realtime
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-realtime } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-web] }] }
+        - ipBlock: { cidr: 10.42.0.0/16 }
+      ports: [{ protocol: TCP, port: 4000 }]
+  egress:
+    - to: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-backend-db] }] } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+---
+# The workers, the services and the migration Job: the database, DNS and the public internet on HTTPS (nflverse,
+# ESPN, The Odds API, Open-Meteo, Auth0, Stripe); the services take the web cell's requests.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-backend-workers
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [quantlay-backend-migrate, quantlay-backend-backfill, quantlay-backend-reference, quantlay-backend-live, quantlay-backend-odds,
+                 quantlay-backend-forecast, quantlay-backend-outcome, quantlay-backend-context, quantlay-backend-research,
+                 quantlay-backend-accounts, quantlay-backend-tickets]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-web] }] }
+        - ipBlock: { cidr: 10.42.0.0/16 }
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress:
+    - to: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [quantlay-backend-db] }] } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to:
+        - ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10] }
+      ports: [{ protocol: TCP, port: 443 }]
+---
+# What only some of them reach: NATS (the engine's live lane, the shared odds feed), the agent server (the Desk relay, the ready events),
+# the image model (the ticket reader).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-backend-peers
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [quantlay-backend-live, quantlay-backend-odds, quantlay-backend-research, quantlay-backend-accounts,
+                 quantlay-backend-tickets]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: infra } }
+          podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [nats] }] }
+        - ipBlock: { cidr: 10.10.12.1/32 }      # NATS runs on the host network: spark1 and spark3 (spark2 takes no clients)
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [agent-server] }] }
+      ports: [{ protocol: TCP, port: 2026 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+      ports: [{ protocol: TCP, port: 8600 }]

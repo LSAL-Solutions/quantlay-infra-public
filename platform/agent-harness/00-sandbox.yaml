@@ -1,0 +1,58 @@
+# The harness's sandbox namespace and the controller Role the agent server is bound to (agent-server-sandboxes in
+# 12-agent-server.yaml): it claims code sandboxes from agent-sandbox's warm pool (05-agent-sandbox.yaml). The per-command
+# executor's pod, volume, exec and NetworkPolicy rules went with that executor (agent-harness removed its
+# kubernetes_sandbox adapter and HARNESS_AGENT_SANDBOX_PROFILE, 2026-10-07).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: harness-sandboxes
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+  annotations:
+    linkerd.io/inject: disabled
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harness-default-deny
+  namespace: harness-sandboxes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agent-harness-sandbox
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: harness-sandbox-budget
+  namespace: harness-sandboxes
+spec:
+  hard:
+    pods: "24"
+    count/pods: "256"
+    requests.cpu: "3"
+    limits.cpu: "12"
+    requests.memory: 3Gi
+    limits.memory: 24Gi
+    persistentvolumeclaims: "8"
+    requests.storage: 2Gi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: harness-sandbox-controller
+  namespace: harness-sandboxes
+rules:
+  # agent-sandbox (05-agent-sandbox.yaml), through k8s-agent-sandbox 1.x: claim a sandbox from the warm pool, watch
+  # it come up, re-attach after a restart, give the claim its shutdownTime, delete it; then read the sandbox's pod IP
+  # (from the Sandbox's status: the client reads no Pods).
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxclaims]
+    verbs: [create, get, list, watch, patch, delete]
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [get, list, watch]

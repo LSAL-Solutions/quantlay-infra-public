@@ -1,0 +1,11 @@
+{
+  "release": "flutter-20261001124623-be97efb709ba",
+  "sourceDigest": "be97efb709ba030ff501f4921d4c0770c3abe36f0eac9c98618cbe084e7f5145",
+  "buildNumber": "20261001124623",
+  "imageTag": "registry.local:5000/quantlay/web:desk-v1-20261001124623",
+  "base_image": "registry.local:5000/quantlay/web-base@sha256:46a9de599a09271c480bb7816fb76cf7592234def54bd9fbd49f1084e447209c",
+  "prior_web_image": "registry.local:5000/quantlay/web@sha256:813c4046157258d1e4e909526a6a1b6501770757b1538207cba4c74385ef3626",
+  "archiveSha256": "fed6e40b67739232b15e12be469e51aa0882bd5c661ade110bd03caae6d2fcdd",
+  "files": 1462,
+  "image_digest": "registry.local:5000/quantlay/web@sha256:c675c2d81e52fd81679d7d82ea883f6c8e778141b1c6451ba17c2d0bf3f42230"
+}

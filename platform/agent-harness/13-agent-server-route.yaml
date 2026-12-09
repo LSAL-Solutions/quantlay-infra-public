@@ -1,0 +1,31 @@
+# The agent server behind the platform Gateway (platform/gateway/README.md): http://agents.platform.internal is the
+# same server as http://agent-server.harness.internal:2026, through the Gateway. The direct name stays until
+# its clients move. Keys, tenants and the Cedar policy are the server's own; the Gateway only routes (and answers
+# LangSmith Studio's CORS preflight).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agent-server
+  namespace: agent-harness
+spec:
+  parentRefs:
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: platform, namespace: platform-gateway, sectionName: http }
+  hostnames: [agents.platform.internal]
+  rules:
+    - backendRefs:
+        - { name: agent-server, port: 2026 }
+      timeouts:
+        request: 0s    # no Gateway timeout: runs stream (runs/stream, SSE) for as long as they run
+      filters:
+        # LangSmith Studio calls the server from the browser on smith.langchain.com (Run in Studio → Base URL
+        # https://agents.quantlay.world, custom headers = the caller's bearer key and the Access service token): the
+        # Gateway answers its CORS preflight. No cookies, so no credentials, and any request header. Cloudflare Access
+        # lets the preflight through (options_preflight_bypass on the agents.quantlay.world app); the real request
+        # still needs the service token there and the bearer key here.
+        - type: CORS
+          cors:
+            allowOrigins: ["https://smith.langchain.com", "https://eu.smith.langchain.com"]
+            allowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowHeaders: ["*"]
+            exposeHeaders: [Content-Location, X-Pagination-Total, X-Pagination-Next]
+            maxAge: 600

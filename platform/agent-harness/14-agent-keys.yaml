@@ -1,0 +1,180 @@
+# Platform keys for the agent server's callers, generated here and never typed or pasted (owner 2026-10-09: "it needs
+# an api_token generated, is there a package for that"). External Secrets' Password generator mints a key once
+# (refreshPolicy CreatedOnce); a PushSecret stores it in OpenBao at kv/platform/ops/agent-keys/<caller> (property key)
+# and never overwrites one already there (IfNotExists), so OpenBao holds the key in use. agent-server-keys
+# (12-agent-server.yaml) reads it back and hands the server only its SHA-256, mapped to a platform and a tenant.
+#
+# A caller presents it as `Authorization: Bearer <key>`. Callers from the internet come through
+# https://agents.quantlay.world (Cloudflare Access first: a service token or a sign-in), then the platform Gateway.
+#
+#   owner-cli   the owner's laptop and CLI → platform owner-cli, tenant estate-internal
+#
+#   quantlay-research-lab / quantlay-research-prod   separate internal research tenants
+#   evals-resume   the harness's eval runner → platform evals, tenant resume-visitors
+# Rotate: delete the OpenBao entry and this namespace's Secret agent-key-<caller>; both are made again, then restart
+# the agent server (it reads APS_PLATFORM_KEYS at start).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-keys-writer
+  namespace: agent-harness
+---
+# Logs in as role agent-harness-agent-keys (platform/shared-services/bootstrap.sh): create and read under
+# kv/platform/ops/agent-keys/ only (policies/agent-keys-write.hcl).
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao-agent-keys
+  namespace: agent-harness
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: agent-harness-agent-keys
+          serviceAccountRef: {name: agent-keys-writer}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: platform-key
+  namespace: agent-harness
+spec:
+  length: 48
+  digits: 12
+  symbols: 0          # a header value: letters and digits only
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-key-owner-cli
+  namespace: agent-harness
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: agent-key-owner-cli
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        key: "{{ .password }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: platform-key}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: agent-key-owner-cli
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists      # OpenBao keeps the key in use; a regenerated Secret never replaces it
+  deletionPolicy: None
+  secretStoreRefs:
+    - {name: openbao-agent-keys, kind: SecretStore}
+  selector:
+    secret: {name: agent-key-owner-cli}
+  data:
+    - match:
+        secretKey: key
+        remoteRef: {remoteKey: platform/ops/agent-keys/owner-cli, property: key}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: agent-key-quantlay-research-lab, namespace: agent-harness}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: agent-key-quantlay-research-lab
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data: {key: "{{ .password }}"}
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: platform-key}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata: {name: agent-key-quantlay-research-lab, namespace: agent-harness}
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: None
+  secretStoreRefs: [{name: openbao-agent-keys, kind: SecretStore}]
+  selector: {secret: {name: agent-key-quantlay-research-lab}}
+  data:
+    - match:
+        secretKey: key
+        remoteRef: {remoteKey: platform/ops/agent-keys/quantlay-research-lab, property: key}
+
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: agent-key-quantlay-research-prod, namespace: agent-harness}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: agent-key-quantlay-research-prod
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data: {key: "{{ .password }}"}
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: platform-key}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata: {name: agent-key-quantlay-research-prod, namespace: agent-harness}
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: None
+  secretStoreRefs: [{name: openbao-agent-keys, kind: SecretStore}]
+  selector: {secret: {name: agent-key-quantlay-research-prod}}
+  data:
+    - match:
+        secretKey: key
+        remoteRef: {remoteKey: platform/ops/agent-keys/quantlay-research-prod, property: key}
+
+
+---
+# The harness's eval runner (agent-harness scripts/run_evals.py, EVAL_KEY_RESUME_VISITORS): runs the résumé's eval
+# datasets on resume-ask's eval-only arms (and its eval arms once they exist), as platform evals in
+# tenant resume-visitors, so eval traffic is never the site's own platform.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: agent-key-evals-resume, namespace: agent-harness}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: agent-key-evals-resume
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data: {key: "{{ .password }}"}
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: platform-key}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata: {name: agent-key-evals-resume, namespace: agent-harness}
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: None
+  secretStoreRefs: [{name: openbao-agent-keys, kind: SecretStore}]
+  selector: {secret: {name: agent-key-evals-resume}}
+  data:
+    - match:
+        secretKey: key
+        remoteRef: {remoteKey: platform/ops/agent-keys/evals-resume, property: key}

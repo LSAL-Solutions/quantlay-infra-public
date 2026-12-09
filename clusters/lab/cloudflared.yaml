@@ -1,0 +1,80 @@
+# The lab's own edge: cloudflared connectors for the Cloudflare tunnel `quantlay-lab` (id 913dcc3e…,
+# created 2026-10-02 with the ops token; config lives in Cloudflare: lab.quantlay.world →
+# http://quantlay-web.quantlay-lab.svc.cluster.local:80, everything else 404). Lab and prod never share
+# a tunnel, so a lab change cannot touch the prod edge. The connector token is in OpenBao at
+# kv/quantlay/lab/cloudflared (TUNNEL_TOKEN), projected here as Secret cloudflared-token/token like the
+# prod cells'. Cloudflare Access on lab.quantlay.world is unchanged (the DNS CNAME picks the tunnel).
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-token, namespace: quantlay-lab }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: quantlay/lab/cloudflared, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: quantlay-lab
+  labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: quantlay }
+  annotations: { quantlay.world/manifest: clusters/lab/cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: quantlay }
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:                                 # one connector per node (spark1 + spark3)
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+# cloudflared talks to Cloudflare's edge (QUIC 7844, HTTPS 443) and to the lab web cell; nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared, namespace: quantlay-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } }
+  policyTypes: [Ingress, Egress]
+  ingress: []                                            # metrics only from quantlay-ops (namespace-wide rule)
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-web } } }]
+      ports: [{ protocol: TCP, port: 80 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: mcp } } }]            # mcp-lab.quantlay.world
+      ports: [{ protocol: TCP, port: 8730 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]

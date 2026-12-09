@@ -1,0 +1,672 @@
+{
+ "comment": "Training datasets for nemo-gym (owner 2026-10-05). Grouped by category (platform, agentic, swe, math, data-science, education, marketing, general). Each is fetched at its pinned revision into the lake's datasets-raw bucket by the dataset-fetch job; `use` says what it may be: train (curate into a training version), rl (prompts with verifiable answers for a NeMo Gym environment), replay (a slice mixed in so a LoRA keeps general skills), eval (held out: never trained on), hold (no licence declared: kept, not used until the licence is settled). See platform/nemo-gym/README.md, Datasets.",
+ "datasets": [
+  {
+   "name": "devops-k8s-sft-100k",
+   "source": "huggingface",
+   "repo": "stindardlogic/devops-kubernetes-sft-100k",
+   "revision": "de59b7814dbf7dbff06c33f24b123c2721a0e9fe",
+   "licence": "apache-2.0",
+   "use": "train",
+   "why": "~100k Kubernetes/DevOps conversations (ShareGPT); new and little used, so sample it before training",
+   "notes": "owner's pick",
+   "category": "platform"
+  },
+  {
+   "name": "k8s-manifests",
+   "source": "huggingface",
+   "repo": "substratusai/the-stack-yaml-k8s",
+   "revision": "0ff728d19f730ecce3392f64dccc2885598b308e",
+   "licence": "the-stack-terms",
+   "use": "train",
+   "why": "~280k Kubernetes manifests drawn from BigCode's The Stack (permissively licensed source files; The Stack's terms and opt-outs apply)",
+   "allow": [
+    "data/*.parquet",
+    "README.md"
+   ],
+   "category": "platform"
+  },
+  {
+   "name": "se-ops",
+   "source": "huggingface",
+   "repo": "HuggingFaceH4/stack-exchange-preferences",
+   "revision": "c7bda74048748f55749cd663c3d8d1025a841fd9",
+   "licence": "cc-by-sa-4.0",
+   "use": "train",
+   "why": "Stack Exchange answers with votes from the ops sites (Ask Ubuntu, DBA, Network Engineering, DevOps); attribution and share-alike",
+   "allow": [
+    "data/askubuntu.com/*",
+    "data/dba.stackexchange.com/*",
+    "data/networkengineering.stackexchange.com/*",
+    "data/devops.stackexchange.com/*",
+    "README.md"
+   ],
+   "category": "platform"
+  },
+  {
+   "name": "so-kubernetes",
+   "source": "huggingface",
+   "repo": "mcipriano/stackoverflow-kubernetes-questions",
+   "revision": "89f86631363782005234f74f101c93366337dbdc",
+   "licence": "cc-by-sa-4.0",
+   "use": "train",
+   "why": "~30k real Stack Overflow Kubernetes questions with answers; attribution and share-alike",
+   "allow": [
+    "data/*.parquet",
+    "README.md"
+   ],
+   "category": "platform"
+  },
+  {
+   "name": "codefuse-devops-eval",
+   "source": "huggingface",
+   "repo": "codefuse-ai/CodeFuse-DevOps-Eval",
+   "revision": "380148ed13168484698658a0f916d10f9d200136",
+   "licence": "mit",
+   "use": "eval",
+   "why": "Ant Group CodeFuse's DevOps and AIOps exam (planning, coding, building, testing, release, deploy, operate, monitor)",
+   "category": "platform"
+  },
+  {
+   "name": "devopsbench-100",
+   "source": "huggingface",
+   "repo": "SamuelChien821/devopsbench-100",
+   "revision": "be809aa8717332b65ebef8143c0370bca92eda56",
+   "licence": "cc-by-4.0",
+   "use": "eval",
+   "why": "100 graded DevOps tasks with answer schemas: a benchmark, never trained on",
+   "notes": "owner's pick",
+   "category": "platform"
+  },
+  {
+   "name": "iac-eval",
+   "source": "huggingface",
+   "repo": "autoiac-project/iac-eval",
+   "revision": "4a4e68a48d1d2bf3cb553a0afbcd173e1b519ff8",
+   "licence": "cc-by-4.0",
+   "use": "eval",
+   "why": "IaC-Eval (NeurIPS 2024 datasets track): Terraform generation checked against user intent",
+   "category": "platform"
+  },
+  {
+   "name": "hermes-function-calling",
+   "source": "huggingface",
+   "repo": "NousResearch/hermes-function-calling-v1",
+   "revision": "dae3e1d28cfbcf4b915c04ea1e072030529b4bda",
+   "licence": "apache-2.0",
+   "use": "train",
+   "why": "tool calling and JSON mode, single and multi turn: how an ops agent calls its tools",
+   "category": "agentic"
+  },
+  {
+   "name": "nemotron-sft-agentic-v2",
+   "category": "agentic",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-SFT-Agentic-v2",
+   "revision": "7c804833427f633ccd53b582dbf02525fd680f78",
+   "licence": "CC-BY-4.0 (+Apache-2.0, MIT)",
+   "use": "train",
+   "why": "NVIDIA; 279k multi-turn customer-service tool-use conversations (838 domains) + web-search trajectories; data/tool_calling.jsonl (14.9 GB, 707k) optional (full repo 21.861 GB).",
+   "allow": [
+    "data/interactive_agent.jsonl",
+    "data/search.jsonl",
+    "README.md"
+   ]
+  },
+  {
+   "name": "toolace",
+   "source": "huggingface",
+   "repo": "Team-ACE/ToolACE",
+   "revision": "6bda777c88d21e5a204703c1ee45597a8fa4f734",
+   "licence": "apache-2.0",
+   "use": "train",
+   "why": "verified tool-use dialogues over a wide API pool",
+   "category": "agentic"
+  },
+  {
+   "name": "when2call",
+   "category": "agentic",
+   "source": "huggingface",
+   "repo": "nvidia/When2Call",
+   "revision": "0582f7749df63a96fdc3070932e83e72396ace53",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "NVIDIA (NAACL 2025); when to call a tool vs ask a follow-up vs refuse; SFT + preference train files, MCQ/LLM-judge test.",
+   "notes": "its test split is held out as eval"
+  },
+  {
+   "name": "nemotron-rl-conv-tool-use",
+   "category": "agentic",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Pivot-v1",
+   "revision": "bfc7a4dd55ec1424cc3761ceacdd85a5743b4f4e",
+   "licence": "CC-BY-4.0",
+   "use": "rl",
+   "why": "NVIDIA NeMo Gym RL env; the largest component of the Nemotron-3-Super and 3.5-Lightning RL blends (the blends cite its old name ...-Tool-Use-v1, which now redirects here).",
+   "notes": "RL (NeMo Gym)"
+  },
+  {
+   "name": "nemotron-rl-lightning-blend",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-RL-Lightning-Training-Blend",
+   "revision": "262eb58c9e8d6f527bbcc7a7fdc2811a92f5592e",
+   "licence": "mixed per component: cc-by-sa-4.0, cc-by-4.0, odc-by-1.0, mit, apache-2.0",
+   "use": "rl",
+   "why": "the RLVR blend NVIDIA post-trained Nemotron-3.5-Lightning with (the model served here): NeMo Gym prompt/agent records for conversational tool use, SWE, instruction following, coding, math, safety and abstention, ordered easy to hard; 3.9 GB",
+   "notes": "owner's pick; the DAPO-Math-17k and Skywork-OR1 entries are placeholders that fill_placeholders.py fetches from their own repos (their licences to check before use); the SWE share needs sandboxed environments",
+   "category": "agentic"
+  },
+  {
+   "name": "bfcl",
+   "category": "agentic",
+   "source": "huggingface",
+   "repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+   "revision": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+   "licence": "Apache-2.0",
+   "use": "eval",
+   "why": "UC Berkeley Gorilla; standard function-calling benchmark (v3 incl. live and multi-turn)."
+  },
+  {
+   "name": "terminal-bench-2",
+   "category": "agentic",
+   "source": "huggingface",
+   "repo": "harborframework/terminal-bench-2.0",
+   "revision": "f2e8c75e23add71613117eecc9498f53bcd7e04e",
+   "licence": "Apache-2.0",
+   "use": "eval",
+   "why": "Terminal-Bench 2.0 tasks (Harbor framework; 85k downloads); long-horizon terminal-agent eval."
+  },
+  {
+   "name": "nemotron-sft-swe-v3-5",
+   "category": "swe",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-SFT-SWE-v3.5",
+   "revision": "ad64129216649f86179a759a6df65d0975c5df07",
+   "licence": "CC-BY-4.0 (+Apache-2.0, MIT, BSD)",
+   "use": "train",
+   "why": "NVIDIA, tagged Nemotron_Lightning_v3.5; 5,115 multi-file agentic SWE trajectories (OpenCode harness)."
+  },
+  {
+   "name": "open-swe-traces",
+   "category": "swe",
+   "source": "huggingface",
+   "repo": "nvidia/Open-SWE-Traces",
+   "revision": "f8fb5b3d2c787f85f8a00f5fe04fe3f1a11088ef",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "NVIDIA 2026; issue-to-patch trajectories on SWE-rebench-V2/Scale-SWE tasks with a resolved flag, git-hacking runs removed (full repo 42.598 GB).",
+   "allow": [
+    "data/minisweagent/qwen38_27b/*",
+    "README.md",
+    "data_distribution.md"
+   ],
+   "notes": "updated 2026-09-22 - pin the revision; filter resolved==1"
+  },
+  {
+   "name": "swe-rebench-v2",
+   "category": "swe",
+   "source": "huggingface",
+   "repo": "nebius/SWE-rebench-V2",
+   "revision": "10483de0f50fe5da545942705a76c6150171af7f",
+   "licence": "CC-BY-4.0",
+   "use": "rl",
+   "why": "Nebius; executable multi-language SWE tasks with environments, used in the Lightning RL blend (SWE-Gym/SWE-Gym, MIT, is the other).",
+   "notes": "RL environment tasks; container images are separate"
+  },
+  {
+   "name": "swe-bench-verified",
+   "category": "swe",
+   "source": "huggingface",
+   "repo": "SWE-bench/SWE-bench_Verified",
+   "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+   "licence": "MIT (project repo; card has no licence field)",
+   "use": "eval",
+   "why": "Princeton/OpenAI human-verified 500-issue SWE benchmark."
+  },
+  {
+   "name": "nemotron-sft-math-v4",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-SFT-Math-v4",
+   "revision": "84d42ad0cb960f07f951b9baa9ed2b46a5a18c66",
+   "licence": "cc-by-4.0 (AoPS samples) + cc-by-sa-4.0 (Math StackExchange samples)",
+   "use": "train",
+   "why": "NVIDIA's math reasoning trajectories (AoPS and Math StackExchange problems from Nemotron-Math-v2), kept only when the final answer matches the verified reference; 5.5 GB",
+   "notes": "owner's pick; share-alike travels with the StackExchange-derived part",
+   "category": "math"
+  },
+  {
+   "name": "nemotron-rl-advanced-calculations",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-RL-math-advanced_calculations",
+   "revision": "3e992b65488b39eaa9eada55e204a3ad7814315b",
+   "licence": "cc-by-4.0",
+   "use": "rl",
+   "why": "NVIDIA NeMo Gym environment data: 6,000 multi-step calculations solved only through composed calculator tools, each with a verified answer (RL from verifiable reward; ready for commercial use)",
+   "notes": "owner's pick",
+   "category": "math"
+  },
+  {
+   "name": "math-500",
+   "category": "math",
+   "source": "huggingface",
+   "repo": "HuggingFaceH4/MATH-500",
+   "revision": "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
+   "licence": "MIT (MATH upstream; card has no licence field)",
+   "use": "eval",
+   "why": "Hugging Face H4 500-problem MATH subset (standard reasoning eval)."
+  },
+  {
+   "name": "gretel-text-to-sql",
+   "category": "data-science",
+   "source": "huggingface",
+   "repo": "gretelai/synthetic_text_to_sql",
+   "revision": "740ab236e64503fba51be1101df7a1be83bf455d",
+   "licence": "Apache-2.0",
+   "use": "train",
+   "why": "Gretel (703 likes); ~105k synthetic text-to-SQL samples across 100 domains with explanations."
+  },
+  {
+   "name": "jupyter-agent",
+   "category": "data-science",
+   "source": "huggingface",
+   "repo": "jupyter-agent/jupyter-agent-dataset",
+   "revision": "10a8dd461bb6c580fa25b83cd3b2f6810f1d6385",
+   "licence": "Apache-2.0",
+   "use": "train",
+   "why": "Hugging Face Jupyter Agent; 51k executable notebook traces with QA grounded in real Kaggle datasets (pandas/plots/analysis); first 20 'thinking' shards (full repo 71.782 GB).",
+   "allow": [
+    "data/thinking-000[0-1]?-of-00103.parquet",
+    "README.md"
+   ]
+  },
+  {
+   "name": "dabstep",
+   "category": "data-science",
+   "source": "huggingface",
+   "repo": "adyen/DABstep",
+   "revision": "8990e5d4e96e97fbebeb25e837aee89871513029",
+   "licence": "CC-BY-4.0",
+   "use": "eval",
+   "why": "Adyen + Hugging Face multi-step data-agent benchmark (450 tasks on payments data); skip the 5.9 GB of leaderboard submissions.",
+   "allow": [
+    "data/tasks/*",
+    "data/context/*",
+    "README.md",
+    "LICENSE"
+   ],
+   "notes": "updated 2026-10-03 - pin the revision"
+  },
+  {
+   "name": "ds-1000",
+   "category": "data-science",
+   "source": "huggingface",
+   "repo": "xlangai/DS-1000",
+   "revision": "4416080ac5cb80bdf7576aefb8f9a0b4d5426a44",
+   "licence": "CC-BY-SA-4.0",
+   "use": "eval",
+   "why": "HKU/XLang (ICML 2023); 1,000 pandas/numpy/sklearn/matplotlib problems with execution tests.",
+   "notes": "share-alike"
+  },
+  {
+   "name": "pandasplotbench",
+   "category": "data-science",
+   "source": "huggingface",
+   "repo": "JetBrains-Research/PandasPlotBench",
+   "revision": "c3b2a1009135a5fe6c2bba169f102eac1feeee42",
+   "licence": "Apache-2.0",
+   "use": "eval",
+   "why": "JetBrains Research; chart-generation (pandas/matplotlib/seaborn/plotly) benchmark."
+  },
+  {
+   "name": "ai2-arc",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "allenai/ai2_arc",
+   "revision": "210d026faf9955653af8916fad021475a3f00453",
+   "licence": "CC-BY-SA-4.0",
+   "use": "train",
+   "why": "Allen AI grade 3-9 science exam questions (Easy/Challenge).",
+   "notes": "its test split is held out as eval; share-alike"
+  },
+  {
+   "name": "cosmopedia-children",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "HuggingFaceTB/cosmopedia",
+   "revision": "0ae6ec63f91742bd2d1eaef4f02232c55d719385",
+   "licence": "Apache-2.0",
+   "use": "train",
+   "why": "Hugging Face (755 likes); synthetic textbook passages with audience labels - keep audience in {young_children, middle_school_students} for age-appropriate explanations (full repo 92.2 GB).",
+   "allow": [
+    "data/openstax/*",
+    "data/stanford/*"
+   ],
+   "notes": "Mixtral-8x7B generated; filter by audience column after download"
+  },
+  {
+   "name": "edu-high-school",
+   "source": "huggingface",
+   "repo": "ajibawa-2023/Education-High-School-Students",
+   "revision": "992081352605dbf32918a9560587da54207ac4d9",
+   "licence": "apache-2.0",
+   "use": "train",
+   "why": "synthetic high-school textbook units (prompt + text), for Axis Learning's study content",
+   "notes": "owner's pick",
+   "category": "education"
+  },
+  {
+   "name": "fairytaleqa",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "WorkInTheDark/FairytaleQA",
+   "revision": "655b20b370f8ec6ef0cae5ac08f1c27ec6e72aaf",
+   "licence": "Apache-2.0",
+   "use": "train",
+   "why": "Authors' repo (ACL 2022); 10.5k education-expert QA pairs on children's stories for K-8, labeled by narrative element and explicit/implicit - reading comprehension and question generation.",
+   "allow": [
+    "*.csv",
+    "README.md"
+   ],
+   "notes": "repo also has a legacy loading script; read the CSVs directly"
+  },
+  {
+   "name": "feedback-collection",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "prometheus-eval/Feedback-Collection",
+   "revision": "22a339f961c40b07261bea44ec10849c7440b75f",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "KAIST Prometheus (ICLR 2024); rubric-conditioned feedback + 1-5 score - template for feedback on student writing with custom rubrics.",
+   "notes": "GPT-4 generated - OpenAI output terms, owner judgement"
+  },
+  {
+   "name": "gsm8k",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "openai/gsm8k",
+   "revision": "740312add88f781978c0658806c59bc2815b9866",
+   "licence": "MIT",
+   "use": "train",
+   "why": "OpenAI grade-school math word problems with step-by-step solutions; socratic config adds sub-question scaffolds. Train split for SFT, test split for eval.",
+   "allow": [
+    "main/*",
+    "socratic/*"
+   ],
+   "notes": "its test split is held out as eval"
+  },
+  {
+   "name": "mathdial",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "eth-nlped/mathdial",
+   "revision": "acc3878459e0bd8c04ab840056572f0b8b1abe1f",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "ETH Zurich (EMNLP Findings 2023); ~3k teacher-student tutoring dialogues on GSM8K with misconceptions and scaffolding moves - teaches guiding instead of revealing answers.",
+   "notes": "teachers are crowdworkers, students LLM-simulated (7th-grade profile)"
+  },
+  {
+   "name": "pedagogical-rewardmodel",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "dmacjam/pedagogical-rewardmodel-data",
+   "revision": "d9dc0c40bf26f417e5eb1ab87d997d48364d1f78",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "ETH Zurich (pedagogical alignment); 8.1k train / 482 test pairs of a teacher response that guides against one that gives the answer away, each with its dialogue history and reference solution, drawn from MathDial, MRBench and GSM8K - the preference signal for 'ask, don't tell'.",
+   "notes": "splits mathdial_train, mrbench_train, gsm8k_inpainted_train, train, test; math only; keep 'test' out of training"
+  },
+  {
+   "name": "tutormoments-preview",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "allenai/tutormoments-preview",
+   "revision": "3bb0c104d65e29facffca7ba864ef10fa22d0e78",
+   "licence": "CC-BY-4.0",
+   "use": "eval",
+   "why": "Allen AI; 462 real K-12 math tutoring sessions with human annotations, 520 frozen key moments to replay, and 7,280 scored AI-tutor attempts - how well a tutor scaffolds and pushes for rigor; the held-out test for the help-chat LoRA.",
+   "notes": "preview release from one tutoring program, anonymized; real students, so keep it in the lake and out of any prompt; math only"
+  },
+  {
+   "name": "k12-ela-standards",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "robworks-software/k12-ela-standards-expanded",
+   "revision": "7abb167fc6dc59975645cdd89e975f9cdf4e0b20",
+   "licence": "CC0-1.0",
+   "use": "train",
+   "why": "~12k standards-aligned English language arts tasks (grade level, domain, item type, difficulty per row) - seeds for grammar and reading walkthroughs, which no tutoring-dialogue set covers.",
+   "notes": "task/input/output rows with metadata_standard_code; train/validation/test splits as published; synthetic"
+  },
+  {
+   "name": "k12-standards-tasks",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "robworks-software/k12-standards-instruction-tasks",
+   "revision": "2ff27d2e397fecf6d2f94615d0f58d23304da5cd",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "Standards-aligned K-12 instruction tasks from the same author - more grade-by-grade seeds for walkthroughs across subjects.",
+   "notes": "synthetic; sample before training, schema not checked"
+  },
+  {
+   "name": "qasc",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "allenai/qasc",
+   "revision": "a34ba204eb9a33b919c10cc08f4f1c8dae5ec070",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "Allen AI (AAAI 2020) grade-school science MCQs with 2 supporting facts and 8 options - quiz and distractor generation."
+  },
+  {
+   "name": "mmlu-elementary-geo",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "cais/mmlu",
+   "revision": "c30699e8356da336a370243923dbaf21066bb9fe",
+   "licence": "MIT",
+   "use": "eval",
+   "why": "Hendrycks et al. MMLU; elementary math plus the only geography eval found (high-school level).",
+   "allow": [
+    "elementary_mathematics/*",
+    "high_school_geography/*"
+   ]
+  },
+  {
+   "name": "k12-writing-grading",
+   "source": "huggingface",
+   "repo": "ruiiw/k-12_education_data",
+   "revision": "9edb119ca622a53d76f67e8faf77546c685a7d6d",
+   "licence": "none declared",
+   "use": "hold",
+   "why": "student-writing grading prompts (Llama-2 [INST] format), under 1k rows",
+   "notes": "owner's pick; no licence on the repo",
+   "category": "education"
+  },
+  {
+   "name": "k12-writing-grading-2",
+   "source": "huggingface",
+   "repo": "ruiiw/k-12_education_data2",
+   "revision": "942bbd336c182f30c23aa1f7f35b973390ca8ab2",
+   "licence": "none declared",
+   "use": "hold",
+   "why": "a second cut of the same grading prompts (its first rows match the first set)",
+   "notes": "owner's pick; no licence on the repo",
+   "category": "education"
+  },
+  {
+   "name": "scienceqa",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "derek-thomas/ScienceQA",
+   "revision": "f18b0a70359ebfb41f658fd564208d0355b013f4",
+   "licence": "CC-BY-NC-SA-4.0 (upstream)",
+   "use": "hold",
+   "why": "Lu et al. NeurIPS 2022; grade 1-12 multimodal science/social-science QA incl. map/geography items with lectures and explanations; filter grade<=5.",
+   "notes": "NON-COMMERCIAL; HF mirror tags CC-BY-SA-4.0 but upstream lupantech/ScienceQA README says CC BY-NC-SA 4.0"
+  },
+  {
+   "name": "simple-wikipedia",
+   "category": "education",
+   "source": "huggingface",
+   "repo": "wikimedia/wikipedia",
+   "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+   "licence": "CC-BY-SA-3.0 / GFDL",
+   "use": "hold",
+   "why": "Wikimedia official dump; Simple English Wikipedia as a grounding/RAG corpus for the geography guide and SDG seeds.",
+   "allow": [
+    "20231101.simple/*"
+   ],
+   "notes": "share-alike; snapshot 2023-11-01"
+  },
+  {
+   "name": "coedit",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "grammarly/coedit",
+   "revision": "e9a255c33ef910bc33a9d2b522653fa87521583e",
+   "licence": "apache-2.0",
+   "use": "train",
+   "why": "Grammarly's CoEdIT (EMNLP 2023 Findings): ~70k instructed edits (fluency, coherence, clarity, paraphrase, formality, neutralize, simplify), for editing campaign copy on request"
+  },
+  {
+   "name": "databricks-dolly-15k",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "databricks/databricks-dolly-15k",
+   "revision": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
+   "licence": "CC-BY-SA-3.0",
+   "use": "train",
+   "why": "Databricks employee-written (1.3k likes); creative_writing/brainstorming/generation categories give human (non-LLM) style variety.",
+   "notes": "share-alike; 2023 vintage; filter to creative_writing/brainstorming"
+  },
+  {
+   "name": "helpsteer3",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "nvidia/HelpSteer3",
+   "revision": "f6d145777bcbde96137596340fab89793acd1031",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "NVIDIA (arXiv 2503.04378, 2505.11475); human preference + feedback + edit annotations (Scale AI/Translated) for reward/GenRM and feedback-edit training of writing quality.",
+   "notes": "prompts come from user-shared ShareGPT and WildChat-1M logs (public, consented) - user-originated text, owner judgement"
+  },
+  {
+   "name": "nemotron-personas-usa",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-Personas-USA",
+   "revision": "5b4cd35ab46490c1da1bd2b5a2324d6f871be180",
+   "licence": "CC-BY-4.0",
+   "use": "train",
+   "why": "NVIDIA, 1M synthetic personas grounded in US census distributions (352 likes); seeds for audience-targeted copy SDG (full repo 2.689 GB).",
+   "allow": [
+    "data/train-0000[0-1]-of-00011.parquet",
+    "README.md"
+   ],
+   "notes": "use as SDG seeds, not direct SFT targets; synthetic, no real PII"
+  },
+  {
+   "name": "openvid-captions",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "nkp37/OpenVid-1M",
+   "revision": "d8a63bd22989c80b5734ec2bb989f4e1b61a5807",
+   "licence": "cc-by-4.0",
+   "use": "train",
+   "allow": [
+    "data/train/OpenVid-1M.csv",
+    "data/train/OpenVidHD.csv",
+    "README.md"
+   ],
+   "why": "OpenVid-1M (ICLR 2025): the detailed caption of each of ~1M clips (subject, motion, camera, setting), without the 12 TB of video, for writing shot-level scripts and prompts for a video model; 1.2 GB",
+   "notes": "captions only; the clips are left on the hub"
+  },
+  {
+   "name": "smoltalk-rewrite",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "HuggingFaceTB/smoltalk",
+   "revision": "5feaf2fd3ffca7c237fc38d1861bc30365d48ffa",
+   "licence": "apache-2.0 (these subsets)",
+   "use": "train",
+   "allow": [
+    "data/smol-rewrite/*",
+    "data/smol-constraints/*",
+    "data/smol-summarize/*",
+    "README.md"
+   ],
+   "why": "Hugging Face's SmolTalk subsets for rewriting in a requested tone or style, following explicit constraints (length, format, keywords: one post per platform) and summarizing"
+  },
+  {
+   "name": "nemotron-rl-instruction-following",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-RL-instruction_following",
+   "revision": "bcdec57a62a1c817dfc7d1796efd6838b4a173e1",
+   "licence": "ODC-BY-1.0",
+   "use": "rl",
+   "why": "NVIDIA NeMo Gym RLVR env (in the Super and Lightning RL blends); verifiable length/keyword/format constraints = ad-copy character limits, hashtags, CTA rules.",
+   "notes": "prompts from WildChat-1M (public user chat logs); RL (NeMo Gym), not SFT"
+  },
+  {
+   "name": "ifeval",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "google/IFEval",
+   "revision": "966cd89545d6b6acfd7638bc708b98261ca58e84",
+   "licence": "Apache-2.0",
+   "use": "eval",
+   "why": "Google instruction-following benchmark (541 prompts, verifiable constraints); checks copy format compliance."
+  },
+  {
+   "name": "anthropic-persuasion",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "Anthropic/persuasion",
+   "revision": "b520c793895e7bea0090816551e9f395f9256082",
+   "licence": "CC-BY-NC-SA-4.0",
+   "use": "hold",
+   "why": "Anthropic persuasiveness study: human- and model-written arguments with measured opinion shift; persuasion signal for copy reward/eval.",
+   "notes": "NON-COMMERCIAL"
+  },
+  {
+   "name": "marketing-emails-synthetic",
+   "category": "marketing",
+   "source": "huggingface",
+   "repo": "marketeam/Marketing-Emails",
+   "revision": "56377f4213c15921f724add23ab175b0a5a0eea1",
+   "licence": "MIT",
+   "use": "hold",
+   "why": "Synthetic marketing-email corpus; included only because no reputable email-marketing set exists.",
+   "notes": "little-known vendor account, 18 likes, generator models unstated - low weight"
+  },
+  {
+   "name": "marketing-social-media",
+   "source": "huggingface",
+   "repo": "RafaM97/marketing_social_media",
+   "revision": "cb03812b6eca33985d4dffeddb6b90a473f73829",
+   "licence": "none declared",
+   "use": "hold",
+   "why": "marketing and social-media instructions, under 1k rows",
+   "notes": "owner's pick; no licence on the repo",
+   "category": "marketing"
+  },
+  {
+   "name": "nemotron-chat",
+   "source": "huggingface",
+   "repo": "nvidia/Nemotron-Post-Training-Dataset-v1",
+   "revision": "74e23eb6f830fef4a9e96a92f6f6262214cbb9a8",
+   "licence": "cc-by-4.0",
+   "use": "replay",
+   "why": "the chat split of NVIDIA's own post-training data for the Nemotron family: mixed into a LoRA run so Lightning and Super keep their general behaviour",
+   "allow": [
+    "data/chat-*.parquet",
+    "README.md"
+   ],
+   "category": "general"
+  }
+ ]
+}

@@ -1,0 +1,69 @@
+# prod = namespace axis-learning, https://axis-learning.app
+# (its tunnel, platform/axis-learning/60-cloudflared.yaml), Flux Kustomization axis-web-prod. The axis-study
+# workflow rewrites the digest below from main only: production takes the digest lab ran when main's tree is the
+# tree lab built, otherwise main's own build.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: axis-learning
+resources: [../../base]
+images:
+  - name: registry.local:5000/home/axis-study
+    digest: sha256:0b86cf40ab2f2eee7c89ea98796441af32afaa3c164e6f0646dac376b22fe385  # tree c44024d3b069feaa3f7e4d9bcd14980b2b6fc577
+patches:
+  - target: { kind: Deployment, name: axis-web }
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_PUBLIC_URL, value: "https://app.axis-learning.app" }   # the app's own host: grown-ups on the http address sign in there
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_PUBLIC_URL, value: "https://app.axis-learning.app" }   # where the landing page's "Sign in" goes
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_LIVE_URL, value: "wss://app.axis-learning.app/socket" }   # Supabase Realtime through the tunnel
+      # The apex is the landing page (owner 2026-10-21: the root lands on it, not on the sign-in): the study server gives
+      # it, the privacy policy and the demo to these hosts, never the API or the app; the app and its API are on
+      # app.axis-learning.app above. Needs that host routed first (platform/axis-learning/README.md, Public edge) and in
+      # Auth0's callback, logout and origin lists (axis-study docs/ACCOUNTS.md), or nobody can sign in.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_SITE_HOSTS, value: "axis-learning.app www.axis-learning.app" }
+      # LangSmith tracing of the model calls prod makes straight to Omni, for the alpha (owner 2026-10-19: only he is
+      # on it). A trace holds a child's schoolwork (never the picture itself): DELETE these three entries, and
+      # axis-server-langsmith (platform/axis-learning/50-secrets.yaml), before users enter.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: LANGSMITH_TRACING, value: "true" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: LANGSMITH_PROJECT, value: axis_prod }
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom/-
+        value: { secretRef: { name: axis-server-langsmith, optional: true } }   # LANGSMITH_API_KEY
+      # The guide writer on Claude (owner 2026-10-19: "whatever gets Claude in prod"). Its own AXIS_WRITER_*: the answer
+      # checker (Lightning) keeps AXIS_LLM_*/AXIS_CHECK_* and never gets the key. Anthropic's OpenAI-compatible
+      # endpoint takes only json_schema for response_format, so the writer leaves it out. The pages of a child's
+      # schoolwork (the copies, and the photos for the copy step) go to Anthropic: delete these three entries and
+      # axis-server-anthropic (platform/axis-learning/50-secrets.yaml) to write on Omni again.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_WRITER_URL, value: "https://api.anthropic.com/v1" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_WRITER_MODEL, value: claude-haiku-5-5 }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_WRITER_JSON_OBJECT, value: "false" }
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom/-
+        value: { secretRef: { name: axis-server-anthropic, optional: true } }   # AXIS_WRITER_KEY, AXIS_HELPER_KEY
+      # The study helper on Claude too (owner 2026-10-21: "update the chat to use haiku" while a trained Lightning is
+      # made). Its own AXIS_HELPER_*, so moving it to Lightning is these two entries pointed at Lightning's server and
+      # the adapter's served name. Her first name and grade, the question with its key and her answers, and the chat go
+      # to Anthropic: delete these two entries to put the helper back on Omni (AXIS_LLM_*).
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_HELPER_URL, value: "https://api.anthropic.com/v1" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_HELPER_MODEL, value: claude-haiku-5-5 }

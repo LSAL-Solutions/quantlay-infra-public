@@ -1,0 +1,65 @@
+# quantmodel-lab: the lab code location (a quantmodel development or main build). Its runs mount producer-work-s2 (spark2)
+# on the absolute paths the code reads (nfl_data is not mounted: the image links it into quantmodel-data, as on the host); the site checkout (/home/leoc619/quantlay) is deliberately not mounted.
+# Runs hand the week's forecasts to the lab backend's inbox as hypervolume_engine (quantmodel src/engines; the run
+# pods' login from backend_run_tags); its sensor reads kickoffs from the backend's REST (api.games).
+# The digest is a quantmodel image build (ci.yml builds development and main), bumped here by pull request.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+nameSuffix: -lab
+resources: [../../base]
+labels:
+  - pairs: { app.kubernetes.io/name: quantmodel-lab }
+    includeSelectors: true
+    includeTemplates: true
+  - pairs: { quantlay.world/env: lab }
+    includeTemplates: true
+patches:
+  - target: { kind: Deployment, name: quantmodel }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: quantmodel }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: code
+                env:
+                  - { name: QUANTLAY_ENV, value: lab }
+                  - { name: QUANTLAY_BACKEND_REST_URL, value: "http://quantlay-backend-rest.quantlay-lab.svc.cluster.local:3000" }   # forecasts_before_kickoff
+                  - name: DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT
+                    value: |
+                      {"k8s": {
+                        "namespace": "ml",
+                        "image_pull_policy": "IfNotPresent",
+                        "service_account_name": "dagster",
+                        "env_config_maps": ["dagster-pipeline-env"],
+                        "env_secrets": ["dagster-postgres"],
+                        "run_k8s_config": {
+                          "pod_spec_config": {
+                            "volumes": [{"name": "work", "persistent_volume_claim": {"claim_name": "producer-work-s2"}}]
+                          },
+                          "container_config": {
+                            "env": [{"name": "QUANTLAY_ENV", "value": "lab"},
+                                    {"name": "QUANTLAY_BACKEND_REST_URL", "value": "http://quantlay-backend-rest.quantlay-lab.svc.cluster.local:3000"},
+                                    {"name": "QUANTLAY_SITE", "value": "/home/leoc619/quantmodel-data/lab-site"},
+                                    {"name": "HYPERVOLUME_VARIANT", "value": "joint-tdvol"}],
+                            "volume_mounts": [
+                              {"name": "work", "mount_path": "/home/leoc619/quantmodel-data", "sub_path": "quantmodel-data"},
+                              {"name": "work", "mount_path": "/home/leoc619/quantmodel/output", "sub_path": "output"},
+                              {"name": "work", "mount_path": "/home/leoc619/quantlay_bus", "sub_path": "quantlay_bus"}
+                            ]
+                          }
+                        }
+                      }}
+                envFrom:
+                  - configMapRef: { name: dagster-pipeline-env }
+images:
+  - name: registry.local:5000/quantmodel/quantmodel
+    digest: sha256:2f919edae04c5c59e9d3bbfdb100eb63b149e02df2eb084787edeef99c969088  # tree 05c07df01245cf2c4e486d983daa48ba7b2689b9 (quantmodel main 6d53a993, #50 #51 #52 #55)
+replacements:
+  - source: { kind: Deployment, name: quantmodel-lab, fieldPath: "spec.template.spec.containers.[name=code].image" }
+    targets:
+      - select: { kind: Deployment, name: quantmodel-lab }
+        fieldPaths: ["spec.template.spec.containers.[name=code].env.[name=DAGSTER_CURRENT_IMAGE].value"]

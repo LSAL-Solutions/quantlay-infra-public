@@ -1,0 +1,136 @@
+# JupyterLab (dev) — quantmodel environment.
+#
+# Image is referenced as registry.local:5000 — the canonical name every node
+# mirrors to the in-cluster registry via localhost:30500. Using a raw node
+# IP:port instead bypasses that mirror and fails TLS, because the registry
+# speaks plain HTTP. This is the established production
+# distribution path: a node that reschedules this pod pulls from spark3 rather
+# than depending on whatever happens to be cached locally.
+#
+# The image is deliberately minimal. The Python environment is the HOST venv at
+# /home/leoc619/quantmodel/.v-qm, mounted in — so the notebook runs the exact
+# interpreter and packages the shell does, and `pip install` from either side is
+# immediately visible to the other. The image only has to supply a matching
+# /usr/bin/python3.12, because that venv records its base interpreter by
+# absolute path.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: jupyterlab, namespace: dev }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jupyterlab
+  namespace: dev
+  labels: { app: jupyterlab, env: dev }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }        # hostPath home: never two writers
+  selector:
+    matchLabels: { app: jupyterlab, env: dev }
+  template:
+    metadata:
+      labels: { app: jupyterlab, env: dev }
+    spec:
+      serviceAccountName: jupyterlab
+      # Hard pin. /home/leoc619 is LOCAL to spark2 — spark1 and spark3 have
+      # their own separate homes, so anywhere else this comes up healthy with an
+      # empty data directory and no error.
+      nodeName: spark2
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
+      # ------------------------------------------------------------------
+      # PERSISTENCE GATE — fail closed rather than silently run on ephemeral
+      # storage.
+      #
+      # The whole point of this pod is that long campaigns write durable
+      # checkpoints. If the hostPath ever fails to mount, the container still
+      # starts happily and writes into the overlay filesystem instead — where
+      # the work looks fine, right up until the pod restarts and everything
+      # since the last real write is gone.
+      #
+      # This refuses to start unless the mount is a real block device and the
+      # checkpoint directory is present and writable. A pod that will not start
+      # is a far better outcome than one that quietly loses an overnight run.
+      # ------------------------------------------------------------------
+      initContainers:
+        - name: verify-persistence
+          image: registry.local:5000/quantmodel-jupyter:1.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash","-lc"]
+          args:
+            - |
+              set -euo pipefail
+              HOME_FS=$(df --output=fstype /home/leoc619 | tail -1 | tr -d ' ')
+              echo "filesystem backing /home/leoc619: ${HOME_FS}"
+              if [ "${HOME_FS}" = "overlay" ] || [ "${HOME_FS}" = "tmpfs" ]; then
+                echo "FATAL: /home/leoc619 is ${HOME_FS} (container-ephemeral)." >&2
+                echo "       The hostPath did not mount. Refusing to start." >&2
+                exit 1
+              fi
+              for d in /home/leoc619/quantmodel /home/leoc619/quantmodel-data; do
+                [ -d "$d" ] || { echo "FATAL: missing $d" >&2; exit 1; }
+              done
+              CK=/home/leoc619/quantmodel-data/experiments/foundation_play_data_seam_v0/session_checkpoints
+              [ -d "$CK" ] || { echo "FATAL: missing checkpoint dir $CK" >&2; exit 1; }
+              probe="$CK/.write_probe.$$"
+              echo ok > "$probe" && rm -f "$probe" \
+                || { echo "FATAL: checkpoint dir not writable" >&2; exit 1; }
+              echo "persistence verified: real device, checkpoint dir writable"
+          volumeMounts:
+            - { name: home, mountPath: /home/leoc619 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 500m, memory: 256Mi }
+      containers:
+        - name: jupyter
+          image: registry.local:5000/quantmodel-jupyter:1.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash","-lc"]
+          args:
+            - |
+              set -euo pipefail
+              cd /home/leoc619/quantmodel
+              source .v-qm/bin/activate
+              exec python -m jupyter lab \
+                --ip=0.0.0.0 --port=8888 --no-browser \
+                --ServerApp.root_dir=/home/leoc619 \
+                --ServerApp.allow_remote_access=True \
+                --ServerApp.allow_origin='*' \
+                --ServerApp.trust_xheaders=True
+          # the token reaches the server ONLY through the JUPYTER_TOKEN environment variable (jupyter_server's
+          # IdentityProvider reads it by default); it is never placed on argv, where the host's `ps` would show it
+          env:
+            - name: JUPYTER_TOKEN
+              valueFrom: { secretKeyRef: { name: jupyterlab-token, key: token } }
+            - { name: HOME, value: /home/leoc619 }
+            - { name: SHELL, value: /bin/bash }
+          ports: [{ name: http, containerPort: 8888 }]
+          volumeMounts:
+            - { name: home, mountPath: /home/leoc619 }
+          resources:
+            requests: { cpu: "1", memory: 4Gi }
+            limits:   { cpu: "8", memory: 32Gi }
+          readinessProbe:
+            httpGet: { path: /api, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api, port: http }
+            initialDelaySeconds: 90
+            periodSeconds: 30
+      volumes:
+        - name: home
+          hostPath: { path: /home/leoc619, type: Directory }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jupyterlab
+  namespace: dev
+  labels: { app: jupyterlab, env: dev }
+spec:
+  type: NodePort
+  selector: { app: jupyterlab, env: dev }
+  ports:
+    - { name: http, port: 8888, targetPort: http, nodePort: 30888 }

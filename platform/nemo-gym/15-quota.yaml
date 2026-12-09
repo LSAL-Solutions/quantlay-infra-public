@@ -1,0 +1,18 @@
+# A ceiling on the namespace and a default on every container, so no run starts unbounded.
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: training, namespace: nemo-gym }
+spec:
+  hard:
+    pods: "10"
+    requests.memory: 200Gi
+    limits.memory: 240Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata: { name: defaults, namespace: nemo-gym }
+spec:
+  limits:
+    - type: Container
+      default: { memory: 4Gi }
+      defaultRequest: { cpu: 250m, memory: 512Mi }

@@ -1,0 +1,220 @@
+# TensorLens build steps (including CPU model checks) may run only on Spark1/Spark2.
+# Reuse the estate's rootless BuildKit image and namespace, but give this builder
+# its own daemon and disposable node-local NVMe cache. No PVC or hostPath.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tensorlens-buildkit-config
+  namespace: arc-runners
+data:
+  buildkitd.toml: |
+    debug = false
+    [worker.oci]
+      enabled = true
+      gc = true
+      # Explicit bytes: 40 GB. The legacy integer 40000 is only 40 kB.
+      reservedSpace = 40000000000
+      maxUsedSpace = 40000000000
+      max-parallelism = 2
+    [registry."registry.local:5000"]
+      http = true
+      insecure = true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tensorlens-buildkit
+  namespace: arc-runners
+  labels: &builder-labels
+    app.kubernetes.io/name: tensorlens-buildkit
+    app.kubernetes.io/part-of: tensorlens
+    app.kubernetes.io/component: buildkit
+    quantlay.world/tier: ci
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tensorlens-buildkit
+  template:
+    metadata:
+      labels: *builder-labels
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/buildkitd: unconfined
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [spark1, spark2]
+      tolerations:
+      - key: quantlay.world/no-workloads
+        operator: Equal
+        value: 'true'
+        effect: NoSchedule
+      automountServiceAccountToken: false
+      hostAliases:
+      - ip: 10.43.242.230
+        hostnames: [registry.local]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+      - name: buildkitd
+        # Exact ARM64 imageID already running in the shared estate builder.
+        image: registry.local:5000/moby/buildkit@sha256:3aeb6d634b0ba2d4a5abf63b3ef9f4de11192b2abb810033d16eaef6f331a60d
+        args:
+        - --addr
+        - unix:///run/user/1000/buildkit/buildkitd.sock
+        - --addr
+        - tcp://0.0.0.0:1234
+        - --oci-worker-no-process-sandbox
+        - --config
+        - /home/user/.config/buildkit/buildkitd.toml
+        ports:
+        - name: buildkit
+          containerPort: 1234
+        readinessProbe:
+          exec:
+            command: [buildctl, debug, workers]
+          initialDelaySeconds: 5
+          periodSeconds: 15
+          timeoutSeconds: 5
+        livenessProbe:
+          exec:
+            command: [buildctl, debug, workers]
+          initialDelaySeconds: 30
+          periodSeconds: 60
+          timeoutSeconds: 5
+        securityContext:
+          seccompProfile:
+            type: Unconfined
+          appArmorProfile:
+            type: Unconfined
+        resources:
+          requests:
+            cpu: '2'
+            memory: 4Gi
+            ephemeral-storage: 16Gi
+          limits:
+            memory: 24Gi
+            ephemeral-storage: 128Gi
+        volumeMounts:
+        - name: config
+          mountPath: /home/user/.config/buildkit
+          readOnly: true
+        - name: cache
+          mountPath: /home/user/.local/share/buildkit
+      volumes:
+      - name: config
+        configMap:
+          name: tensorlens-buildkit-config
+      - name: cache
+        # Disk-backed kubelet storage on the Sparks' existing NVMe root filesystem.
+        # Deleting/replacing the Pod loses this cache; registry images remain.
+        emptyDir:
+          sizeLimit: 96Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tensorlens-buildkit
+  namespace: arc-runners
+  labels:
+    app.kubernetes.io/name: tensorlens-buildkit
+    app.kubernetes.io/part-of: tensorlens
+spec:
+  selector:
+    app.kubernetes.io/name: tensorlens-buildkit
+  ports:
+  - name: buildkit
+    port: 1234
+    targetPort: buildkit
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tensorlens-buildkit
+  namespace: arc-runners
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tensorlens-buildkit
+  policyTypes: [Ingress, Egress]
+  ingress:
+  # Existing ARC runners are CI clients; their execution placement is unchanged.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: arc-runners
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ml
+      podSelector:
+        matchLabels:
+          quantlay.world/tensorlens-build-client: 'true'
+    ports:
+    - protocol: TCP
+      port: 1234
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: infra
+      podSelector:
+        matchLabels:
+          app: registry
+    - ipBlock:
+        cidr: 10.43.242.230/32
+    ports:
+    - protocol: TCP
+      port: 5000
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+    ports:
+    - protocol: TCP
+      port: 443
+---
+# A deliberately labelled ML build client can reach only this dedicated endpoint.
+# This adds no permissions to unlabelled serving, code-location or model-run pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tensorlens-buildkit-client
+  namespace: ml
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/tensorlens-build-client: 'true'
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: arc-runners
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tensorlens-buildkit
+    ports:
+    - protocol: TCP
+      port: 1234

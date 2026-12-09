@@ -1,0 +1,8 @@
+
+# never commit tokens
+.jupyter_token
+*.token
+
+# Python byte-code from running ci/ checks
+__pycache__/
+*.pyc

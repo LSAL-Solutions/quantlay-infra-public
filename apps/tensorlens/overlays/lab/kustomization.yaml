@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+resources:
+- storage.yaml
+- code-location.yaml
+- networkpolicy.yaml
+# Retain the existing ConfigMap until the old engine has completed its owner
+# handoff; a LAB-first reconcile must not prune a still-running pod's config.
+configMapGenerator:
+- name: tensorlens-ml-release
+  literals:
+  - QUANTLAY_ENV=lab
+  - TENSORLENS_WORKER=ml-v1
+  - TENSORLENS_RELEASE_DIR=/opt/tensorlens/release
+  - TENSORLENS_RELEASE_ID=tl-eb5ed081c1f6f3dddc2082c98dd5d4b33e593629e28f06a0ecfa5290b5d91074
+  - TENSORLENS_STATE_DIR=/var/lib/tensorlens
+  - TENSORLENS_DEVICE=cuda
+images:
+- name: registry.local:5000/quantmodel/tensorlens
+  digest: sha256:67fc45f6c5d8fe130df1c4104754ed32e55090113d6b4dd44c8f5cce331e6e84
+replacements:
+- source:
+    kind: Deployment
+    name: tensorlens-ml
+    fieldPath: spec.template.spec.containers.[name=code].image
+  targets:
+  - select:
+      kind: Deployment
+      name: tensorlens-ml
+    fieldPaths:
+    - spec.template.spec.containers.[name=code].env.[name=DAGSTER_CURRENT_IMAGE].value

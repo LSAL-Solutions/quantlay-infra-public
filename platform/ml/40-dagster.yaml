@@ -1,0 +1,124 @@
+# Dagster OSS 1.13.25 as a Flux HelmRelease (helm-controller is live): values in git, reconciled.
+# Control plane only (webserver + daemon); the code locations are plain Deployments in apps/quantmodel
+# (code-location.template.yaml) that the webserver reaches through workspace.servers. Runs are Jobs in
+# this namespace through K8sRunLauncher, queued by QueuedRunCoordinator with one slot per pool.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: { name: dagster, namespace: ml }
+spec:
+  interval: 12h
+  url: https://dagster-io.github.io/helm
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: { name: dagster, namespace: ml }
+spec:
+  interval: 10m
+  timeout: 10m
+  chart:
+    spec:
+      chart: dagster
+      version: 1.13.25
+      sourceRef: { kind: HelmRepository, name: dagster }
+      interval: 12h
+  install: { remediation: { retries: 3 } }
+  upgrade: { remediation: { retries: 3 } }
+  values:
+    rbacEnabled: true
+    serviceAccount: { create: true, name: dagster }
+    telemetry: { enabled: false }
+    generatePostgresqlPasswordSecret: false          # the password comes from OpenBao (20-secrets.yaml)
+    generateCeleryConfigSecret: false
+    global:
+      postgresqlSecretName: dagster-postgres
+    postgresql:
+      enabled: false                                 # 30-postgres.yaml (the bundled Bitnami image is retired)
+      postgresqlHost: dagster-postgresql
+      postgresqlUsername: dagster
+      postgresqlDatabase: dagster
+      service: { port: 5432 }
+    dagster-user-deployments:                        # the chart writes workspace.yaml only when this is on;
+      enabled: true                                  # the subchart (its own code pods) stays off — our locations
+      enableSubchart: false                          # are listed under dagsterWebserver.workspace.servers
+    dagsterWebserver:
+      replicaCount: 1
+      image:
+        repository: registry.local:5000/dagster/dagster-k8s
+        tag: 1.13.25@sha256:ddf058fca0965927e02ad4756fe1ba06d6162841e2027671f29db7df0d22ac60
+        pullPolicy: IfNotPresent
+      service: { type: ClusterIP, port: 80 }
+      workspace:
+        enabled: true
+        servers:                                     # the app session's code locations (apps/quantmodel)
+          - { host: quantmodel-lab, port: 3030, name: quantmodel-lab }
+          - { host: quantmodel-prod, port: 3030, name: quantmodel-prod }
+          - { host: tensorlens-ml, port: 3030, name: tensorlens-ml }
+          - { host: quantlay-pipeline, port: 3030, name: quantlay-pipeline }   # apps/quantlay-pipeline: the league, the books and the markets into each env's store
+      resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+      readinessProbe: { httpGet: { path: /server_info, port: 80 }, periodSeconds: 20, timeoutSeconds: 10 }
+      livenessProbe: { httpGet: { path: /server_info, port: 80 }, initialDelaySeconds: 60, periodSeconds: 30, timeoutSeconds: 10, failureThreshold: 3 }
+    dagsterDaemon:
+      enabled: true
+      image:
+        repository: registry.local:5000/dagster/dagster-k8s
+        tag: 1.13.25@sha256:ddf058fca0965927e02ad4756fe1ba06d6162841e2027671f29db7df0d22ac60
+        pullPolicy: IfNotPresent
+      runCoordinator:
+        enabled: true
+        type: QueuedRunCoordinator
+        config:
+          queuedRunCoordinator:
+            maxConcurrentRuns: 3
+            dequeueIntervalSeconds: 5
+            tagConcurrencyLimits:                    # one at a time per pool (owner: a real queue instead of flock)
+              - { key: pool, value: gpu, limit: 1 }
+              - { key: pool, value: ingest, limit: 1 }
+              - { key: pool, value: refresh, limit: 1 }
+              - { key: pool, value: chain, limit: 1 }         # the pipeline's chains and refreshes, both envs (apps/quantlay-pipeline)
+      runMonitoring:
+        enabled: true
+        startTimeoutSeconds: 600
+        maxResumeRunAttempts: 0
+        pollIntervalSeconds: 60
+      resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+    runLauncher:
+      type: K8sRunLauncher
+      config:
+        k8sRunLauncher:
+          jobNamespace: ml
+          imagePullPolicy: IfNotPresent
+          loadInclusterConfig: true
+          runK8sConfig:                              # every run: the GPU runtime class, the producer node, the host unit's memory bounds
+            podSpecConfig:
+              runtimeClassName: nvidia
+              # TensorLens may use either available Spark; Spark3 is excluded.
+              # Existing producer local PVCs independently retain their Spark2 placement.
+              affinity:
+                nodeAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                    nodeSelectorTerms:
+                      - matchExpressions:
+                          - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+              tolerations: [{ key: quantlay.world/no-workloads, operator: Equal, value: "true", effect: NoSchedule }]
+              securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+            containerConfig:
+              resources: { requests: { cpu: "2", memory: 48Gi }, limits: { memory: 56Gi } }
+              env:                                   # the nvidia runtime reads these when no device plugin allocates GPUs (as the llm arms do)
+                - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+                - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+            jobSpecConfig:
+              ttlSecondsAfterFinished: 604800
+              backoffLimit: 0
+    pipelineRun:                                     # fallback image only; code locations set DAGSTER_CURRENT_IMAGE
+      image:
+        repository: registry.local:5000/dagster/dagster-k8s
+        tag: 1.13.25@sha256:ddf058fca0965927e02ad4756fe1ba06d6162841e2027671f29db7df0d22ac60
+        pullPolicy: IfNotPresent
+    retention:
+      enabled: true
+      schedule: { purgeAfterDays: 30 }
+      sensor: { purgeAfterDays: { failure: 30, skipped: 7, started: 30, success: 30 } }
+      autoMaterialize: { purgeAfterDays: { failure: 30, skipped: 7, started: 30, success: 30 } }
+    computeLogManager: { type: NoOpComputeLogManager }   # run logs stay on the Jobs (kubectl logs); a manager on a volume later
+    ingress: { enabled: false }
+    migrate: { enabled: false }

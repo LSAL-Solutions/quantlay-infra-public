@@ -1,0 +1,15 @@
+# The model arms' home. Nothing outside the estate's own networks reaches it (10-networkpolicy),
+# other namespaces address it by the private zone llm.internal (kube-system/coredns-custom), and
+# the pods are meshed: Linkerd injects its proxy, so meshed clients in other namespaces reach the
+# arms over mTLS. Unmeshed clients (the host gateway, Prometheus) still get plaintext in — the
+# default inbound policy stays all-unauthenticated until the gateway itself is meshed; flip
+# config.linkerd.io/default-inbound-policy to all-authenticated then.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm
+  labels:
+    quantlay.world/env: shared                    # serves lab and prod alike
+    quantlay.world/tier: models
+  annotations:
+    linkerd.io/inject: enabled

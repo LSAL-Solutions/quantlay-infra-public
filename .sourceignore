@@ -1,0 +1,2 @@
+# Keep the provider code bundle required by the llm ConfigMap generator.
+!/platform/llm/agent-harness-projection.zip

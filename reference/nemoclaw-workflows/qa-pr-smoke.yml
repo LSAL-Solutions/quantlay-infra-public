@@ -1,0 +1,120 @@
+name: QA PR smoke
+
+# PR-gated smoke run. Triggered by:
+#  - any push to a non-main branch (your typical PR workflow)
+#  - manual dispatch (so you can re-run against main without merging)
+#
+# Runs only flows whose status starts with "live" (the --smoke filter).
+# Skips partial/blocked flows that depend on Twilio A2P, FLUX gated weights,
+# etc — those are nightly-only.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      # Only when something likely to affect the chat surface changes.
+      - 'apps/**'
+      - 'business/**'
+      - 'core/**'
+      - 'platform/ui/**'
+      - 'qa/automated/**'
+      - 'qa/beta-test-flows/**'
+      - '.github/workflows/qa-pr-smoke.yml'
+  workflow_dispatch:
+
+concurrency:
+  # PR runs serialize on PR number; main dispatch serializes on workflow.
+  group: qa-pr-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: nemoclaw
+    timeout-minutes: 30
+    env:
+      IMAGE: registry.local:5000/nemoclaw/qa-runner:latest
+      ROUTER_URL: http://router.models.svc.cluster.local:8080/v1
+      BASE_URL: https://manage.boobahgpt.com
+    steps:
+      - name: Install kubectl
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/bin"
+          curl -fsSL "https://dl.k8s.io/release/v1.34.6/bin/linux/arm64/kubectl" \
+            -o "$HOME/bin/kubectl"
+          chmod +x "$HOME/bin/kubectl"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Run qa-runner Job in-cluster
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          JOB="qa-runner-pr-${GITHUB_RUN_ID}"
+          # Generate a one-shot Job manifest. Mounts a hostPath under spark1
+          # so reports survive Job teardown (matches the marketing-image-fidelity
+          # write-into-repo pattern).
+          cat <<EOF | kubectl apply -f -
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: ${JOB}-cf
+            namespace: apps
+          type: Opaque
+          stringData:
+            CF_ACCESS_CLIENT_ID: "${CF_ACCESS_CLIENT_ID}"
+            CF_ACCESS_CLIENT_SECRET: "${CF_ACCESS_CLIENT_SECRET}"
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ${JOB}
+            namespace: apps
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 600
+            template:
+              spec:
+                restartPolicy: Never
+                nodeSelector:
+                  kubernetes.io/hostname: spark1
+                containers:
+                - name: runner
+                  image: ${IMAGE}
+                  imagePullPolicy: Always
+                  args: ["--smoke", "--output-dir", "/out"]
+                  env:
+                  - name: ROUTER_URL
+                    value: "${ROUTER_URL}"
+                  - name: BASE_URL
+                    value: "${BASE_URL}"
+                  envFrom:
+                  - secretRef:
+                      name: ${JOB}-cf
+                  volumeMounts:
+                  - name: out
+                    mountPath: /out
+                volumes:
+                - name: out
+                  hostPath:
+                    path: /home/leoc619/nemoclaw/qa/automated/reports/${JOB}
+                    type: DirectoryOrCreate
+          EOF
+
+          kubectl -n apps wait --for=condition=complete --timeout=25m job/${JOB} \
+            || kubectl -n apps wait --for=condition=failed --timeout=10s job/${JOB}
+          POD=$(kubectl -n apps get pod -l job-name=${JOB} -o jsonpath='{.items[0].metadata.name}')
+          kubectl -n apps logs ${POD} --tail=200
+          STATUS=$(kubectl -n apps get job/${JOB} -o jsonpath='{.status.succeeded}')
+          kubectl -n apps delete secret ${JOB}-cf || true
+          if [ "${STATUS}" != "1" ]; then
+            echo "qa-runner failed"
+            exit 1
+          fi
+          echo "qa-runner passed"
+
+      - name: Surface latest report path
+        if: always()
+        run: |
+          echo "Reports written under /home/leoc619/nemoclaw/qa/automated/reports/qa-runner-pr-${GITHUB_RUN_ID}/ on spark1"

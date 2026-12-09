@@ -1,0 +1,83 @@
+# Axis Learning's web app (github.com/LSAL-Solutions/axis-study): the server serving the Flutter app, the guides,
+# her answers and the reviews. The server is moving from Dart to Python (axis-study backend/): the Python server
+# reads only AXIS_* (axis-server, below: its own database on axis-db, live updates through Supabase Realtime at the
+# site's /socket/, pictures in Garage, what's personal sealed); the Dart server reads only AXIS_*, so the image can
+# switch without a settings race. Once lab and prod run the Python image, the AXIS_* settings, the data volume,
+# NATS and the node pin go. The Dart server ran two ways, chosen by the Secrets it found
+# (platform/axis-learning/50-secrets.yaml):
+#   home server  files on the axis-web-data volume, everyone who reaches it trusted (the default): only the
+#                Cloudflare tunnel reaches it, behind Cloudflare Access
+#   accounts     households in Postgres with row-level security, Auth0 sign-in, devices paired with a code,
+#                events through NATS JetStream (axis-web-accounts exists once kv/axis/<env>/auth0 is written)
+# Reachable only through its Cloudflare tunnel (60-cloudflared.yaml, 10-networkpolicies.yaml): never on the WiFi LAN
+# (owner 2026-10-08: no 192.168 addresses in the cluster). Guides that ship in the image seed the volume
+# when missing; nothing on the volume is ever overwritten by a new image.
+# Models (platform/llm): guides are written from photos of schoolwork, and the study helper chats, on Nemotron 3 Nano
+# Omni. Her written answers are checked on Nemotron 3.5 Lightning, as typed reads from its logprobs: with thinking off
+# Omni starts every reply with a newline, so it is never sure of a one-token answer and every check came back "not
+# sure" (2026-10-12). Lab's overlay runs these on the agent harness's agents instead. Plaintext to the arms: this
+# namespace isn't meshed and llm still admits unmeshed clients.
+# See axis-study docs/MODELS.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: axis-web
+  labels: {app.kubernetes.io/name: axis-web, app.kubernetes.io/part-of: axis-learning, app.kubernetes.io/component: web}
+  annotations: {quantlay.world/health: /api/health, quantlay.world/git-repo: LSAL-Solutions/axis-study}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # one writer of the data volume, one holder of host port 80
+  selector: {matchLabels: {app.kubernetes.io/name: axis-web}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: axis-web, app.kubernetes.io/part-of: axis-learning, app.kubernetes.io/component: web}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: spark1}   # the local-path volume lives here
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: axis-web
+          # Still the axis-study repository in the registry: renaming it is a coordinated change of the
+          # build and this name, so it waits for a release of its own.
+          image: registry.local:5000/home/axis-study
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          env:
+            - name: AXIS_DATABASE_PASSWORD
+              valueFrom: {secretKeyRef: {name: axis-postgres, key: password, optional: true}}
+            - {name: AXIS_LLM_URL, value: "http://vllm-omni.llm.internal:8600/v1"}   # writes guides from photos
+            - {name: AXIS_LLM_MODEL, value: nemotron-3-nano-omni}
+            - {name: AXIS_CHECK, value: auto}   # answer checks: the typed readout where the arm has it, else chat
+            # the Python server's (the rest of its settings are axis-server's; AXIS_PUBLIC_URL and AXIS_LIVE_URL are
+            # the overlay's)
+            - {name: AXIS_LLM_URL, value: "http://vllm-omni.llm.internal:8600/v1"}
+            - {name: AXIS_LLM_MODEL, value: nemotron-3-nano-omni}
+            - {name: AXIS_CHECK, value: auto}
+            - {name: AXIS_CHECK_URL, value: "http://vllm-lightning.llm.internal:8601/v1"}   # answer checks: typed, on Lightning
+            - {name: AXIS_CHECK_MODEL, value: nemotron-3.5-lightning}
+          envFrom:   # optional: without them it is the home server (see above)
+            - secretRef: {name: axis-web-accounts, optional: true}   # AXIS_DATABASE_URL, AXIS_AUTH0_*
+            - secretRef: {name: axis-web-nats, optional: true}       # AXIS_NATS_URL
+            - secretRef: {name: axis-server, optional: true}         # AXIS_*: the Python server's database, Auth0, keys, bucket
+            - secretRef: {name: axis-server-auth0-management, optional: true}   # deleting an account deletes the Auth0 user
+            - secretRef: {name: axis-server-apple, optional: true}   # and revokes Sign in with Apple's token
+            - secretRef: {name: axis-server-pass, optional: true}    # the Axis Learning pass on sale (Stripe, App Store)
+          readinessProbe: {httpGet: {path: /api/health, port: http}, periodSeconds: 10, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /api/health, port: http}, initialDelaySeconds: 10, periodSeconds: 30, failureThreshold: 3}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: axis-web-data}   # platform/axis-learning/20-data.yaml
+---
+# In-cluster name for later callers (the weekly guide generator will PUT guides through /api/guides).
+apiVersion: v1
+kind: Service
+metadata:
+  name: axis-web
+  labels: {app.kubernetes.io/name: axis-web, app.kubernetes.io/part-of: axis-learning, app.kubernetes.io/component: web}
+spec:
+  selector: {app.kubernetes.io/name: axis-web}
+  ports: [{name: http, port: 8080, targetPort: http}]

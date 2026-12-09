@@ -1,0 +1,96 @@
+# The platform Gateway: one private entry for *.platform.internal at a pinned ClusterIP (10.43.1.32). CoreDNS answers
+# every name in the zone with this Service (platform/kube-system/coredns-custom.yaml, platform.override), and the
+# Gateway routes by host. Routes attach from namespaces labelled platform-gateway-routes: "true"; the first is the
+# agent server's (agents.platform.internal, platform/agent-harness/13-agent-server-route.yaml).
+#
+# The Service stays ClusterIP: the generated default is LoadBalancer, which k3s's ServiceLB would answer with a
+# hostPort on every node address, the WiFi one included (owner 2026-10-08: nothing on 192.168).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata: { name: platform, namespace: platform-gateway }
+spec:
+  image:                                    # mirrored (IMAGES.md); the digest equals upstream's v1.6.0 index
+    registry: registry.local:5000/agentgateway
+    repository: agentgateway
+    tag: v1.6.0
+    digest: sha256:9d3e6044ddcdc0878b1787f77bd401252b95e22684203fb5e874c4c42d2ed90c
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 512Mi }
+  service:
+    spec:
+      type: ClusterIP
+      clusterIP: 10.43.1.32                 # pinned like the other platform entries (10.43.1.x)
+  deployment:
+    spec:
+      replicas: 2
+      template:
+        spec:
+          securityContext:
+            seccompProfile: { type: RuntimeDefault }   # the rest of `restricted` the controller sets itself
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels: { gateway.networking.k8s.io/gateway-name: platform }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: platform, namespace: platform-gateway }
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef: { group: agentgateway.dev, kind: AgentgatewayParameters, name: platform }
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: "*.platform.internal"
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: { platform-gateway-routes: "true" }
+---
+# Any pod or node may call the Gateway (each backend keeps its own admission: the agent server checks its keys); the
+# stats port only from the estate's Prometheus. Nodes: a host process reaching a proxy on another node arrives from
+# that node's flannel address (10.42.N.0), which no namespaceSelector matches; 10.42.0.0/16 is the cluster network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-gateway, namespace: platform-gateway }
+spec:
+  podSelector:
+    matchLabels: { gateway.networking.k8s.io/gateway-name: platform }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+        - ipBlock: { cidr: 10.42.0.0/16 }
+      ports:
+        - { protocol: TCP, port: 80 }
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: quantlay-ops }
+      ports:
+        - { protocol: TCP, port: 15020 }
+---
+# The controller: xDS only from namespaces that hold Gateways, metrics only from the estate's Prometheus.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: agentgateway, namespace: agentgateway-system }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: agentgateway }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: platform-gateway }
+      ports:
+        - { protocol: TCP, port: 9978 }
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: quantlay-ops }
+      ports:
+        - { protocol: TCP, port: 9092 }

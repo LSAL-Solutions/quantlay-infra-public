@@ -1,0 +1,119 @@
+# The agent harness platform (LSAL-Solutions/agent-harness): its namespace, its budget and its PostgreSQL. The agent
+# server that serves the harness's agents is 12-agent-server.yaml; the Work board's API is 30-work-api.yaml; the MCP
+# servers are 20-mcp-browsers.yaml and 40- to 43-mcp-*.yaml. Builds, pushes and keys belong to CI/CD (owner
+# 2026-10-06): a merge to agent-harness main builds the image and its CI commits the digest to kustomization.yaml
+# here; Flux applies it. Configuration (profiles, fleet, tools) is edited here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-harness
+  annotations:
+    linkerd.io/inject: disabled
+  labels:
+    app.kubernetes.io/part-of: agent-harness
+    pod-security.kubernetes.io/enforce: restricted
+    # the estate draws a tiered namespace one node per workload (quantlay-agent ops/estate.py
+    # managed_namespaces); untiered, past four workloads it is one "agent-harness" node
+    quantlay.world/tier: harness
+    quantlay.world/env: shared
+    # its HTTPRoutes may attach to the platform Gateway (platform/gateway/20-platform-gateway.yaml)
+    platform-gateway-routes: "true"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: platform-budget
+  namespace: agent-harness
+spec:
+  hard:
+    # Steady: Postgres (1 CPU, 1 GiB), work-api (0.5 CPU, 384 MiB with its schema step), the agent server (2 CPUs,
+    # 3 GiB: 12-agent-server.yaml) and its profile Job (0.5 CPU, 512 MiB), and nine pods for the MCP servers and
+    # SearXNG (20-mcp-browsers.yaml, 40- to 43-mcp-*.yaml: 8.5 CPUs and 5.5 GiB, each browser 2 CPUs and 1.5 GiB). On
+    # top, work-api while it rolls and one MCP server rolling at a time (the browsers replace their pod instead of
+    # surging); the agent server is recreated, never doubled. The profile Job once couldn't start when the limits
+    # came to 14,080 MiB of 14 GiB (2026-10-10, "exceeded quota: platform-budget"); 20 GiB keeps room for it.
+    pods: "22"
+    limits.cpu: "18"
+    limits.memory: 20Gi
+    persistentvolumeclaims: "1"   # Postgres's data (the old browser's browser-state is gone: MCP.md)
+    requests.storage: 10Gi
+---
+# Postgres takes the agent server, its profile Job and the résumé's library Job (17-resume-library.yaml: their store and
+# checkpoints, the board's schema); work-api
+# and DBHub have their own rules (30-work-api.yaml, 42-mcp-dbhub.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database-for-the-server
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: harness-postgres}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [agent-server, agent-server-profiles, resume-library]}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: harness-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: agent-harness
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: harness-postgres}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: harness-postgres}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: postgres
+          image: registry.local:5000/harness-postgres   # postgres:17 + pgvector (images/harness-postgres); digest in kustomization.yaml
+          # NVMe tuning (owner 2026-10-07, servermania.com "PostgreSQL NVMe tuning", scaled to this container):
+          # the planner prices random reads as NVMe does (random_page_cost 1.1, I/O concurrency 200), WAL is
+          # lz4-compressed (full-page images were most of it) and checkpoints come every 15 minutes, autovacuum
+          # keeps up with rows rewritten in place and tables only appended to, JIT is off (every query is short).
+          # Memory: shared_buffers 25% of the limit, effective_cache_size about 62% (the page cache counts against
+          # the same cgroup). Durability unchanged: synchronous_commit and full_page_writes stay on.
+          # The agent server's LangGraph checkpointer and store (threads, runs, memories), their pgvector indexes
+          # (maintenance_work_mem 128MB for their builds), and the Work board's `work` schema.
+          args: [-c, shared_buffers=256MB, -c, effective_cache_size=640MB, -c, maintenance_work_mem=128MB,
+                 -c, max_connections=40, -c, max_wal_size=2GB,
+                 -c, random_page_cost=1.1, -c, effective_io_concurrency=200, -c, maintenance_io_concurrency=200,
+                 -c, wal_compression=lz4, -c, checkpoint_timeout=15min, -c, min_wal_size=256MB,
+                 -c, autovacuum_vacuum_scale_factor=0.05, -c, autovacuum_analyze_scale_factor=0.02,
+                 -c, autovacuum_vacuum_insert_scale_factor=0.05, -c, jit=off]
+          env:
+            - {name: POSTGRES_DB, value: agent_harness}
+            - {name: POSTGRES_USER, value: agent_harness}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+          ports: [{containerPort: 5432}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}   # 512Mi held a 32MB buffer pool
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+          readinessProbe: {exec: {command: [pg_isready, -U, agent_harness, -d, agent_harness]}, periodSeconds: 5}
+          livenessProbe: {exec: {command: [pg_isready, -U, agent_harness, -d, agent_harness]}, initialDelaySeconds: 20, periodSeconds: 10}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources: {requests: {storage: 5Gi}}

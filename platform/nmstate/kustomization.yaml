@@ -1,0 +1,26 @@
+# kubernetes-nmstate v0.87.0 (vendored release manifests under upstream/) + the NMState object +
+# one NodeNetworkConfigurationPolicy per node. Images come from registry.local (IMAGES.md).
+# Cluster-wide: CRDs and a privileged handler DaemonSet talking to each node's NetworkManager —
+# the first apply is the owner's go:  sudo -n k3s kubectl apply -k platform/nmstate
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - upstream/namespace.yaml
+  - upstream/service_account.yaml
+  - upstream/role.yaml
+  - upstream/role_binding.yaml
+  - upstream/nmstate.io_nmstates.yaml
+  - upstream/operator.yaml
+  - nmstate.yaml
+  - nncp-spark1-cx7-triangle.yaml
+  - nncp-spark3-cx7-triangle.yaml
+images:
+  - name: quay.io/nmstate/kubernetes-nmstate-operator
+    newName: registry.local:5000/nmstate/kubernetes-nmstate-operator
+    newTag: v0.87.0
+patches:
+  - target: { kind: Deployment, name: nmstate-operator }
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3/value
+        value: registry.local:5000/nmstate/kubernetes-nmstate-handler:v0.87.0

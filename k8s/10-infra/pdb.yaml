@@ -1,0 +1,27 @@
+# Disruption budgets.
+#
+# Without these, a drain or an eviction can take every replica of a critical
+# service at once. The cluster had zero PDBs — so nothing prevented cluster DNS
+# from being evicted to nothing during maintenance.
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: coredns
+  namespace: kube-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { k8s-app: kube-dns }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: registry
+  namespace: infra
+spec:
+  # Single-replica on an RWO volume, so it cannot be made highly available —
+  # but this still forces a drain to be deliberate rather than silent.
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: registry }

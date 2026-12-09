@@ -1,0 +1,768 @@
+# The agent server (LSAL-Solutions/agent-protocol server/, "ap_server"): the harness's agents over Agent Protocol
+# v0.1.6, A2A 1.0 and the LangGraph SDK's runs, on 2026 (owner 2026-10-08). Every platform's agents run here, and so
+# does the Work board's dispatcher (board-dispatch, below).
+#
+# Clients use the private name agent-server.harness.internal:2026 (kube-system/coredns-custom.yaml), the pinned
+# ClusterIP 10.43.1.31 below; the server reaches the model arms (vllm-*.llm.internal), its Postgres and the MCP
+# servers (*.harness.internal) the same way.
+#
+# Image: agent-protocol's CI builds it on the platform image this kustomization pins for the harness and promotes its
+# digest into kustomization.yaml (agent-protocol .github/workflows/server.yml, ci/server_image.py).
+# The image and the settings here land apart, and the server stops its old pod before it starts the new one, so
+# settings that name what the pinned image lacks would stop every agent. A pull request here waits until the pinned
+# image starts with its settings (its deploy/agent-server status; label it deploy-when-ready to have it merged then:
+# .github/workflows/deploy.yml), and agent-protocol's CI promotes an image only once main's settings fit it
+# (its ci/fits_infra.py).
+#
+# Who may call (agent-protocol server/README.md, "Callers and tenants"):
+#   platforms   a Bearer key whose SHA-256 APS_PLATFORM_KEYS lists (agent-server-keys below, from the keys the
+#               platforms already hold): the résumé → tenant resume-visitors, the Desk (lab) → quantlay-readers
+#   people      Cloudflare Access's signed assertion for the estate console's application only
+#               (APS_CF_ACCESS_TEAM/AUD); the bare email header is ignored, so no pod can claim to be a person.
+#               Their tenant is estate-internal (APS_DEFAULT_TENANT): only people the console's Access policy admits
+#               hold such an assertion.
+#   agents      the run tokens the server signs with APS_TOKEN_SECRET (team members acting for the run's person)
+#   anyone else anonymous, and agent-server-policy forbids an anonymous caller to run agents
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-server
+  namespace: agent-harness
+---
+# The agents' code sandboxes: the controller Role (00-sandbox.yaml), for the server whose agents claim them from the
+# warm pool (05-agent-sandbox.yaml).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-server-sandboxes
+  namespace: harness-sandboxes
+subjects:
+  - kind: ServiceAccount
+    name: agent-server
+    namespace: agent-harness
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: harness-sandbox-controller
+---
+# The run queue's rooms (agent-protocol queue.py, agent-harness context/rooms.py): each model's vLLM --max-num-seqs,
+# read from the Deployment that serves it, so the server feeds a model as many runs as it has free rooms. Read only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-server-reads-vllm
+  namespace: llm
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-server-reads-vllm
+  namespace: llm
+subjects:
+  - kind: ServiceAccount
+    name: agent-server
+    namespace: agent-harness
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agent-server-reads-vllm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-server-config
+  namespace: agent-harness
+data:
+  # The harness's agent registry, in this server's store, is the agent source (agent-harness agents/serving.py).
+  APS_AGENT_SOURCE: agent_harness.agents.serving:source
+  APS_PUBLIC_URL: http://agent-server.harness.internal:2026
+  HARNESS_AGENT_SERVER: http://agent-server.harness.internal:2026   # where team leaders reach their members
+  APS_POLICY: /etc/agent-server/policy.cedar
+  APS_DEFAULT_TENANT: estate-internal
+  # The model arms, laid over the harness's model cards (agent-harness context/fleet.py): each arm's URL, request and
+  # efforts, by their private names. The windows are read from the servers themselves. Reasoning and sampling are each
+  # model's Hugging Face card, in the one mode it runs by default (no effort levels); no arm caps its output: a
+  # request asks for the deployed length (--max-model-len).
+  # The fleet card that grades a run's rubric where the agent's record names no grader (agent-harness
+  # docs/PLATFORM_CALLS.md): a platform call's rubric (Axis's "guide"), one a run brings, a workflow's. Super judges.
+  HARNESS_GRADER: nemotron-3-super
+  # Super's first byte waits up to 600 s, not the harness's 60: it reads a long prompt before it writes a token
+  # (about 2,000 tokens a second, so its 524,288-token window is ~260 s alone), and the leads, their wakes and the
+  # grader share it. At 60 s, lead turns with 100K+ tokens of context died mid-run (lab SEA_DEN, 2026-10-16 02:42Z,
+  # TimeoutError in the first anext of the stream). The 1,800 s cap on the whole call stays (fleet.py).
+  HARNESS_MODEL_FLEET: >-
+    {"arms": [
+      {"arm": "omni", "model": "nemotron-3-nano-omni", "url": "http://vllm-omni.llm.internal:8600/v1",
+       "images_per_prompt": 6},
+      {"arm": "lightning", "model": "nemotron-3.5-lightning", "url": "http://vllm-lightning.llm.internal:8601/v1",
+       "request": {"temperature": 1.0, "top_p": 0.95,
+                   "chat_template_kwargs": {"enable_thinking": true, "force_nonempty_content": true,
+                                            "truncate_history_thinking": false}}},
+      {"arm": "super", "model": "nemotron-3-super", "url": "http://vllm-super.llm.internal:8602/v1",
+       "first_byte_timeout_seconds": 600}]}
+  # The MCP servers agents' mcp.* tool refs name (MCP.md), the in-cluster ones by their private names. `${NAME}`
+  # headers are filled from this container's environment (TAVILY_API_KEY, CLOUDFLARE_API_TOKEN below), so a key never
+  # reaches a model. A profile's tools are granted by its deployment entry (agent-server-profiles below; agent-harness
+  # docs/PLATFORM_AGENT_INTEGRATION.md).
+  HARNESS_MCP: >-
+    [{"name": "playwright", "url": "http://playwright-mcp.harness.internal:8931/mcp", "egress": ["*"], "timeout_seconds": 120},
+     {"name": "searxng", "url": "http://searxng-mcp.harness.internal:3000/mcp",
+      "include": ["searxng_web_search", "searxng_search_suggestions", "searxng_instance_info"], "egress": ["*"]},
+     {"name": "tavily", "url": "https://mcp.tavily.com/mcp/", "headers": {"Authorization": "Bearer ${TAVILY_API_KEY}"},
+      "effects": {"tavily_search": "read", "tavily_extract": "read", "tavily_crawl": "read", "tavily_map": "read",
+                  "tavily_research": "read"},
+      "egress": ["*"], "timeout_seconds": 180},
+     {"name": "kubernetes", "url": "http://kubernetes-mcp.harness.internal:8080/mcp", "egress": ["kubernetes.default.svc"], "timeout_seconds": 60},
+     {"name": "flux", "url": "http://flux-mcp.harness.internal:8080/mcp", "egress": ["kubernetes.default.svc"], "timeout_seconds": 60},
+     {"name": "prometheus", "url": "http://prometheus-mcp.harness.internal:8080/mcp",
+      "egress": ["prometheus.quantlay-ops.svc.cluster.local"], "timeout_seconds": 60},
+     {"name": "github", "url": "http://github-mcp.harness.internal:8000/mcp", "egress": ["api.github.com"], "timeout_seconds": 60},
+     {"name": "chrome-devtools", "url": "http://chrome-devtools-mcp.harness.internal:8000/mcp", "egress": ["*"], "timeout_seconds": 180},
+     {"name": "dbhub", "url": "http://dbhub-mcp.harness.internal:8080/mcp", "egress": ["postgres.harness.internal"],
+      "timeout_seconds": 60},
+     {"name": "cloudflare", "url": "https://mcp.cloudflare.com/mcp", "headers": {"Authorization": "Bearer ${CLOUDFLARE_API_TOKEN}"},
+      "effects": {"search": "read", "docs": "read"}, "egress": ["api.cloudflare.com"], "timeout_seconds": 120},
+     {"name": "langchain-docs", "url": "https://docs.langchain.com/mcp", "egress": ["docs.langchain.com"]}]
+  # The harness tuning loop (agent-harness docs/TUNING.md; owner 2026-10-11: events, not timers): LangSmith Engine
+  # finds the issues in the server's LangSmith traces, and each new one starts harness-engineer (on Super, to learn
+  # Engine's role), which checks the code out in its sandbox over git, fixes it with a regression test and opens one
+  # draft PR (APS_SUBSCRIPTIONS below; the langsmith webhook source comes with its signing secret). The agent's
+  # profile is installed by agent-server-profiles below. The profile list lives on that Job only: a server that read it would
+  # install at startup too, and a changed profile would stop the server instead of failing the Job.
+  # Events (agent-protocol server/README.md, "Events"): NATS JetStream in the HARNESS account; the server makes its
+  # stream hx-prod-events on hx.prod.> (R3) at start. Webhooks come in on POST /webhooks/{source}, signed: GitHub's
+  # App (quantlay-estate-events) posts to https://hooks.quantlay.world/webhooks/github, the platform tunnel's one
+  # public path here, outside Cloudflare Access (the signature is its authentication).
+  # The store opens with a vector index (agent-harness backend/store.py server_index): memories, knowledge and
+  # libraries are searched by meaning with the fleet's embedding arm (platform/llm/34-vllm-embed.yaml), 1024 of
+  # Nemotron-3-Embed's 2048 dimensions (the defaults: HARNESS_EMBED_MODEL nemotron-3-embed-1b, HARNESS_EMBED_DIMS 1024).
+  APS_STORE_INDEX: agent_harness.backend.store:server_index
+  HARNESS_EMBED_URL: http://vllm-embed.llm.internal:8604/v1
+  # The cross-encoder retrieve-first's `rerank` ranker calls (agent-harness retrieval/rankers.py; platform/llm/36-vllm-rerank.yaml):
+  # NVIDIA's Llama-Nemotron-Rerank-1B-v2 on spark1, POST /rerank. Only agents whose record sets the ranker use it.
+  HARNESS_RERANK_URL: http://vllm-rerank.llm.internal:8605
+  HARNESS_RERANK_MODEL: llama-nemotron-rerank-1b-v2
+  # The tensor store an agent's `tensors` memory scope mounts at /tensors/ (agent-harness TensorBackend, the tensor
+  # tools): lab's, read over HTTP from the ML workspace (apps/tensorstore; its NetworkPolicy admits this server).
+  # quantlay-desk reads the games' populations through it.
+  HARNESS_TENSORSTORE_URL: http://tensorstore-lab.ml.svc.cluster.local:8080/zarr/
+  # Axis Learning's household, for its own agents' /axis/ mount (agent-harness backend.axis, the axis scope of the
+  # axis-learning team: the household's guides as files): read through Axis's server, on its harness port (axis-study
+  # axis.api.harness), so the harness never holds Axis's keys. Its key is HARNESS_AXIS_KEY (agent-server-axis below);
+  # Axis keeps only its SHA-256. A run acts for the household Axis named as its visitor. Photos are never read back:
+  # Axis sends a page's photo in the run's own message as it uploads.
+  HARNESS_AXIS_URL: http://axis-harness-reads.axis-learning-lab.svc.cluster.local:8081
+  # CPU tensor calculations use live host/cgroup headroom; these are operator
+  # floors/caps, never model-supplied. Keep max(512 MiB, 20%) free in the 3 GiB server.
+  HARNESS_TENSOR_MEMORY_FLOOR_BYTES: "536870912"
+  HARNESS_TENSOR_MEMORY_FLOOR_FRACTION: "0.20"
+  HARNESS_TENSOR_MAX_ALLOCATION_BYTES: "268435456"
+  APS_NATS_URL: nats://nats.infra.svc.cluster.local:4222
+  APS_EVENTS_PREFIX: hx.prod
+  APS_EVENTS_REPLICAS: "3"
+  APS_WEBHOOKS: '{"github": {"tenant": "estate-internal", "secret_env": "APS_WEBHOOK_GITHUB_SECRET"}}'
+  # Quantlay's game reports (apps/quantlay-backend: its research worker): the backend posts a ready event per game
+  # (POST /events with the env's research key: quantlay-research.game.ready) when a forecast publishes and at a game's
+  # checkpoints. Each starts quantlay-report-writer on the quantlay-game-report workflow, one game at a time
+  # per env (concurrency: the rest wait, pending, in order). It is one agent (owner 2026-10-16: "a 1 agent thing no team,
+  # no rubric or anything, just a final tool call that publishes the report"): it researches, writes, and ends with the
+  # publish_report tool, which sends the report to the env's database (HARNESS_PUBLISH_DSNS, agent-server-publish below).
+  # The GitHub pull request reviewer (`worker`, Lightning) is off (owner 2026-10-16: "turn the github reviewer off"): its six
+  # subscriptions (opened, synchronize, reopened, ready_for_review, labeled agent-triage, merged) are gone, so GitHub's
+  # events still land on the stream (agents may subscribe to them) and start no run. The policy's worker-event-runs-paused
+  # rule stays, as a second lock for any subscription an agent made. Turning it on again is these six entries back (git
+  # history, agent-server/reviewer-off) and the rule taken out.
+  APS_SUBSCRIPTIONS: >-
+    [{"tenant_id": "quantlay-research-lab", "agent_id": "quantlay-report-writer",
+      "pattern": "quantlay-research.game.ready", "input": {"workflow": "quantlay-game-report"}, "concurrency": 1,
+      "note": "the game's report for lab's Report tab"},
+     {"tenant_id": "quantlay-research-prod", "agent_id": "quantlay-report-writer",
+      "pattern": "quantlay-research.game.ready", "input": {"workflow": "quantlay-game-report"}, "concurrency": 1,
+      "note": "the game's report for the Report tab"},
+     {"tenant_id": "estate-internal", "agent_id": "board-dispatch", "pattern": "board.changed",
+      "acting_for": "platform:board-dispatch", "concurrency": 1, "coalesce": true,
+      "note": "a Work board change: wake, follow or stop the agents its cards name"},
+     {"tenant_id": "estate-internal", "agent_id": "board-dispatch", "pattern": "runs.>",
+      "match": {"metadata.board": "dispatch"}, "any_tenant": true,
+      "acting_for": "platform:board-dispatch", "concurrency": 1, "coalesce": true,
+      "note": "a run the dispatcher started ended or waits: its card follows"},
+     {"tenant_id": "estate-internal", "agent_id": "harness-engineer", "pattern": "langsmith.issue.created",
+      "concurrency": 1, "note": "a LangSmith Engine issue to fix: diagnose, fix with a test, one draft PR"}]
+  # The Work board (agent-harness docs/BOARD.md, "Cards handed to agents") announces each change on the channel
+  # work_board in this server's database (the work schema beside its tables); the server publishes it as board.changed.
+  # The dispatcher wakes on board.changed only, not on board.listening (each time the server (re)connects): a restart
+  # isn't a board change, and the dispatcher doesn't re-read the board on one (owner 2026-10-12).
+  APS_DATABASE_EVENTS: '{"work_board": {"tenant": "estate-internal", "source": "board"}}'
+  # The runs events start take turns on their model's cap (agent-protocol#29, queue.py): a burst of webhooks (every
+  # pull request pushed to) once started 200-odd worker runs on Lightning at once, and each lived in the server until
+  # it ended, though Lightning has 8 rooms; the server ran out of memory (owner 2026-10-15: "cap the lightning runs since
+  # they all initiated at the same time"). 4 leaves Lightning's other rooms to people's and platforms' calls (Axis's
+  # checks), which never wait on the cap; neither do members, so a leader never waits on its own.
+  APS_QUEUE_EVENT_RUNS: '{"nemotron-3.5-lightning": 4}'
+  # No schedules (owner 2026-10-11: "no times, events"). board-dispatch and harness-engineer run from events (above).
+  # The skill corpus (agent-harness workflows/skill-corpus) is a one-off piece of work that runs until it is stopped:
+  # agent-protocol's loop starts general-planner's next run the moment the last one ends, and stops when a run ends
+  # with SKILL CORPUS COMPLETE, after three errors in a row, or when a person cancels its run. Bump generation to
+  # start a stopped loop again; "enabled": false stops it for other inference needs.
+  APS_LOOPS: >-
+    [{"name": "skill-corpus", "agent_id": "general-planner", "tenant_id": "estate-internal", "generation": 1,
+      "until": "SKILL CORPUS COMPLETE",
+      "input": {"workflow": "skill-corpus",
+                "messages": [{"role": "user", "content": "Continue the skill-corpus workflow."}]}}]
+  # The board's dispatcher, a graph beside the registry's agents (agent-harness backend/board_dispatch.py).
+  APS_AGENTS: >-
+    [{"agent_id": "board-dispatch", "graph": "agent_harness.backend.board_dispatch:graph",
+      "description": "Wakes the agent a Work board card is assigned to, over A2A, and brings its answer back to the card.",
+      "metadata": {"tenants": ["estate-internal"]}}]
+  # Who may act in any tenant with X-Tenant (agent-protocol server/README.md, "Acting in another tenant"): runs acting
+  # for the owner's CLI (estate-ops reaching every platform's agents) and the board's dispatcher (waking an agent of
+  # any tenant; its subscriptions act for it alone). Anyone else stays in their own tenant. The owner's Access address
+  # can join the list once the estate console's chat talks to estate-ops here.
+  APS_ANY_TENANT: '["platform:owner-cli", "platform:board-dispatch"]'
+  # Self-hosted Langfuse (platform/langfuse; owner 2026-12-07 "self host now"): where the server sends its runs' traces
+  # and the harness's evals keep datasets, experiments and scores, beside LangSmith. The project keys are
+  # LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY from agent-server-langfuse (optional: nothing is sent without them). Both
+  # names of the address, as the Langfuse SDKs read one or the other.
+  LANGFUSE_BASE_URL: http://langfuse-web.langfuse.svc.cluster.local:3000
+  LANGFUSE_HOST: http://langfuse-web.langfuse.svc.cluster.local:3000
+  # Public traces for the résumé's Ask (owner 2026-12-08: each chat answer links to its trace): a run of these agents,
+  # by id without the version, gets a Langfuse trace anyone with its link can open without signing in; every other
+  # agent's stays private, and no eval run is ever public (agent-protocol#39). A public trace shows the visitor's
+  # question, the answer, the passages read and the model calls. The link is only on that visitor's own answer.
+  APS_LANGFUSE_PUBLIC_AGENTS: resume-ask
+  # LangSmith tracing (owner 2026-10-09: "add tracing to this agent", résumé Ask first): LangChain and LangGraph trace
+  # every run the server makes, all agents, to LangSmith Cloud's project agent_harness, in the background beside the
+  # run. The key is LANGSMITH_API_KEY from agent-server-langsmith below. A trace holds the run's messages: résumé
+  # visitors' questions and answers, and the internal agents' tool results.
+  LANGSMITH_TRACING: "true"
+  LANGSMITH_PROJECT: agent_harness
+  # Claude Haiku 5.5 for the public sites' agents (owner 2026-12-07: "change the agent to haiku ... no local models use
+  # the platform api key", for Quantlay and the résumé): the route `haiku` is the frontier model alone, so resume-ask
+  # and quantlay-desk (their routes in HARNESS_AGENT_PROFILES) call no local model. The key is ANTHROPIC_API_KEY from
+  # agent-server-anthropic below. Visitors' questions, the agents' retrieved notes and tool results go to Anthropic's API.
+  HARNESS_FRONTIER: '{"model": "anthropic:claude-haiku-5-5", "window": 200000, "output": 16384, "modalities": ["text", "image"], "settings": {"output_config": {"effort": "low"}}}'
+  HARNESS_ROUTES: '{"routes": {"haiku": {"groups": {"main": ["frontier"]}}}}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-server-policy
+  namespace: agent-harness
+data:
+  # The server allows by default (agent-protocol server/README.md, "The policy": a rule exists only because someone
+  # wrote it). This one: a caller with no credential lands in the public tenant, and may not run agents at all.
+  policy.cedar: |
+    @id("named-callers-only")
+    forbid (principal == Caller::"anonymous", action == Action::"agent.run", resource);
+
+    // PAUSED 2026-10-15 (owner: "stop these runs"; revert once agent-harness#124 is in the server image). The worker
+    // followed each merged pull request's CI with a branch-wide subscription: 57 of them turned every CI run into dozens
+    // of runs, 175 open behind 31 events, hung in 60-second model timeouts after the node's resets. The server marks a
+    // run `error` on restart when the policy no longer lets its caller run it, and refuses a new event's run, so this
+    // ends the open ones and starts none; people's, platforms' and members' runs of the worker, and every other agent, are
+    // not touched (the principal is the platform's `events`).
+    @id("worker-event-runs-paused")
+    forbid (principal == Platform::"events", action == Action::"agent.run", resource)
+      when { resource.id like "worker*" };
+---
+# The platform keys the server accepts, as APS_PLATFORM_KEYS wants them (SHA-256 → platform and tenant), from the
+# keys the platforms hold in OpenBao (the résumé's and the Desk's under their own trees, the rest generated in
+# 14-agent-keys.yaml): the platform sends its key and the server never holds the key itself. And the estate console's
+# Access application, so people are named by Cloudflare's signed assertion. Read through policies/agent-harness-read.hcl
+# (exact paths).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-keys
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target:
+    # A new target blocks server startup until the new key map exists. Reusing
+    # the old target could let a rolled pod start on the previous LAB-only map.
+    name: agent-server-keys-v5
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        APS_PLATFORM_KEYS: >-
+          {"{{ .resume | sha256sum }}": {"platform_id": "resume", "tenant_id": "resume-visitors"},
+           "{{ .desk_lab | sha256sum }}": {"platform_id": "quantlay", "tenant_id": "quantlay-readers"},
+           "{{ .research_lab | sha256sum }}": {"platform_id": "quantlay-research", "tenant_id": "quantlay-research-lab"},
+           "{{ .research_prod | sha256sum }}": {"platform_id": "quantlay-research", "tenant_id": "quantlay-research-prod"},
+           "{{ .corpus_estate | sha256sum }}": {"platform_id": "corpus", "tenant_id": "estate-internal"},
+           "{{ .corpus_household | sha256sum }}": {"platform_id": "corpus-household", "tenant_id": "household-private"},
+           "{{ .owner_cli | sha256sum }}": {"platform_id": "owner-cli", "tenant_id": "estate-internal"},
+           "{{ .evals_resume | sha256sum }}": {"platform_id": "evals", "tenant_id": "resume-visitors"},
+           "0accb00f64276f38ae33d01ad6ec222e445eafd4b2660a794e64d3a14c65a046": {"platform_id": "axis-learning", "tenant_id": "axis-learning-lab"}}
+        APS_CF_ACCESS_TEAM: "{{ .access_team }}"
+        APS_CF_ACCESS_AUD: "{{ .access_aud }}"
+  data:
+    - {secretKey: resume, remoteRef: {key: personal/prod/live-resume, property: HARNESS_GATEWAY_KEY}}
+    - {secretKey: desk_lab, remoteRef: {key: quantlay/lab/harness, property: HARNESS_GATEWAY_KEY}}
+    - {secretKey: research_lab, remoteRef: {key: platform/ops/agent-keys/quantlay-research-lab, property: key}}
+    - {secretKey: research_prod, remoteRef: {key: platform/ops/agent-keys/quantlay-research-prod, property: key}}
+    # the owner's CLI key, generated in this namespace and pushed to OpenBao (14-agent-keys.yaml)
+    - {secretKey: owner_cli, remoteRef: {key: platform/ops/agent-keys/owner-cli, property: key}}
+    # the harness's eval runner (agent-harness scripts/run_evals.py, EVAL_KEY_RESUME_VISITORS; 14-agent-keys.yaml)
+    - {secretKey: evals_resume, remoteRef: {key: platform/ops/agent-keys/evals-resume, property: key}}
+    # the tuning corpus's callers (agent-harness scripts/run_corpus.py): one per tenant it runs agents in
+    - {secretKey: corpus_estate, remoteRef: {key: platform/ops/harness-corpus, property: estate_internal}}
+    - {secretKey: corpus_household, remoteRef: {key: platform/ops/harness-corpus, property: household_private}}
+    - {secretKey: access_team, remoteRef: {key: platform/ops/estate-console-access, property: CF_ACCESS_TEAM_DOMAIN}}
+    - {secretKey: access_aud, remoteRef: {key: platform/ops/estate-console-access, property: CF_ACCESS_AUD}}
+---
+# Where a workflow publishes its answer (agent-harness tools/publish.py, the publish_report tool; its target is still named
+# quantlay-reports): the backend's database of each research tenant's env (apps/quantlay-backend), as report_writer,
+# which can only run writer.publish_game_report. The report writer's password is kv/quantlay/<env>/reports-writer
+# (apps/quantlay-backend/credentials.sh; read through policies/agent-harness-read.hcl).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-publish
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target:
+    name: agent-server-publish
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        HARNESS_PUBLISH_DSNS: >-
+          {"quantlay-reports": {
+            "quantlay-research-lab": "postgresql://report_writer:{{ .lab }}@quantlay-backend-db.quantlay-lab.svc.cluster.local:5432/quantlay",
+            "quantlay-research-prod": "postgresql://report_writer:{{ .prod }}@quantlay-backend-db.quantlay.svc.cluster.local:5432/quantlay"}}
+  data:
+    - {secretKey: lab, remoteRef: {key: quantlay/lab/reports-writer, property: password}}
+    - {secretKey: prod, remoteRef: {key: quantlay/prod/reports-writer, property: password}}
+---
+# The harness's key to Axis Learning's household reads (HARNESS_AXIS_KEY): kv/platform/ops/agent-keys/axis-harness
+# (property key), generated 2026-10-12 (secrets.token_urlsafe(32), never typed), read through
+# policies/agent-harness-read.hcl (agent-keys/*). Axis keeps its SHA-256 (apps/axis-web lab, AXIS_HARNESS_KEY_SHA256).
+# Rotate: write a new key there, put its SHA-256 in Axis's overlay, and restart the agent server.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-axis
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target: {name: agent-server-axis, creationPolicy: Owner}
+  data:
+    - {secretKey: HARNESS_AXIS_KEY, remoteRef: {key: platform/ops/agent-keys/axis-harness, property: key}}
+---
+# The LangSmith API key tracing uses (kv/platform/ops/langsmith, written from the owner's key; read through
+# policies/agent-harness-read.hcl).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-langsmith
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target: {name: agent-server-langsmith, creationPolicy: Owner}
+  data:
+    - {secretKey: LANGSMITH_API_KEY, remoteRef: {key: platform/ops/langsmith, property: LANGSMITH_API_KEY}}
+---
+# The Anthropic API key the frontier model (HARNESS_FRONTIER, Claude Haiku 5.5) calls with: the owner's platform key,
+# the one Axis's prod writer already uses (kv/axis/prod/anthropic, AXIS_WRITER_KEY; owner 2026-12-07 "the key is
+# already there"), read through policies/agent-harness-read.hcl. resume-ask and quantlay-desk run on it alone.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-anthropic
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target: {name: agent-server-anthropic, creationPolicy: Owner}
+  data:
+    - {secretKey: ANTHROPIC_API_KEY, remoteRef: {key: axis/prod/anthropic, property: AXIS_WRITER_KEY}}
+---
+# The GitHub App fetch_repository reads repositories as (agent-harness tools/repositories.py, harness.sandbox): the
+# ARC App (quantlay-ci), as github-mcp reads it (43-mcp-github.yaml), from kv/platform/ops/arc-github-app. The server
+# keeps the installation token: only the files reach the team's sandbox. The App needs Contents: read on the private
+# repositories, as github-mcp's tools do; without these the tool reads public repositories only.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-repos
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  # The quantlay-ci App's installation on LSAL-Solutions (the repos moved there 2026-10-11): public, so it is a literal here.
+  target:
+    name: agent-server-repos
+    creationPolicy: Owner
+    # The same App pushes harness-engineer's fix branches and opens its draft PRs (HARNESS_GITHUB_APP_*,
+    # open_pull_request), as it opens CI's promotion PRs; the rulesets keep main and development to PRs.
+    template:
+      engineVersion: v2
+      mergePolicy: Merge
+      data: {HARNESS_REPOS_GITHUB_APP_INSTALLATION_ID: "170155359", HARNESS_GITHUB_APP_INSTALLATION_ID: "170155359"}
+  data:
+    - {secretKey: HARNESS_REPOS_GITHUB_APP_ID, remoteRef: {key: platform/ops/arc-github-app, property: github_app_id}}
+    - {secretKey: HARNESS_REPOS_GITHUB_APP_KEY, remoteRef: {key: platform/ops/arc-github-app, property: github_app_private_key}}
+    - {secretKey: HARNESS_GITHUB_APP_ID, remoteRef: {key: platform/ops/arc-github-app, property: github_app_id}}
+    - {secretKey: HARNESS_GITHUB_APP_KEY, remoteRef: {key: platform/ops/arc-github-app, property: github_app_private_key}}
+---
+# The agent server's NATS user (HARNESS account, platform/nats/credentials.sh) and the GitHub webhook's secret (the
+# events App's, written when it was created from its manifest: platform/agent-harness/github-app/create_app.py).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-events
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target: {name: agent-server-events, creationPolicy: Owner}
+  data:
+    - {secretKey: APS_NATS_USER, remoteRef: {key: platform/ops/nats/HARNESS-agent-server, property: user}}
+    - {secretKey: APS_NATS_PASSWORD, remoteRef: {key: platform/ops/nats/HARNESS-agent-server, property: password}}
+    - {secretKey: APS_WEBHOOK_GITHUB_SECRET, remoteRef: {key: platform/ops/github-webhook, property: secret}}
+---
+# The key that signs run tokens (APS_TOKEN_SECRET), so a token outlives a restart: generated here once and kept. It
+# never leaves the namespace; a lost Secret is regenerated, which only ends the run tokens already handed out.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: agent-server-token
+  namespace: agent-harness
+spec:
+  length: 64
+  digits: 16
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-token
+  namespace: agent-harness
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: agent-server-token
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        APS_TOKEN_SECRET: "{{ .password }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: agent-server-token}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-server
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: agent-server}
+spec:
+  clusterIP: 10.43.1.31   # pinned: agent-server.harness.internal (beside work-api's 10.43.1.30)
+  selector: {app.kubernetes.io/name: agent-server}
+  ports: [{name: http, port: 2026, targetPort: 2026}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-server
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: agent-server}
+  policyTypes: [Ingress]
+  ingress:
+    # This namespace (a team's members are reached through the Service), the platforms (every route checks the
+    # caller: a key, a run token or Access) and the console's namespace.
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels: {harness-platform-access: "true"}
+        - namespaceSelector:
+            matchLabels: {harness-console-access: "true"}
+      ports: [{protocol: TCP, port: 2026}]
+    # Quantlay's prod backend (apps/quantlay-backend): the research dispatcher's ready events (POST /events, with the
+    # env's research key) and the account service's Desk relay; and the live sync in ml. Lab's come in with their
+    # namespace's harness-platform-access.
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: quantlay}}
+          podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [quantlay-backend-research, quantlay-backend-accounts]}]}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ml}}
+          podSelector: {matchExpressions: [{key: app.kubernetes.io/component, operator: In, values: [live]}]}
+      ports: [{protocol: TCP, port: 2026}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-server
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: agent-server}
+spec:
+  replicas: 1  # up again 2026-12-07 (owner) with the site agents on Haiku; it was down from 2026-11-23 ("nothing should run through the harness for now")
+  # One process holds a run's live events, and a run in flight when the server stops goes on in the next process (from
+  # its last checkpoint), so a new pod starts only once the old one has gone.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: agent-server}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: agent-server}
+      annotations:
+        # The server reads agent-server-config only when it starts (APS_SCHEDULES, the fleet, the MCP servers): bump
+        # this with any change there so Flux rolls it.
+        quantlay.world/config-revision: "2026-12-08 public traces for resume-ask"
+    spec:
+      serviceAccountName: agent-server
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 35
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: agent-server
+          image: registry.local:5000/agent-harness/agent-server   # digest: kustomization.yaml images (agent-protocol CI)
+          envFrom:
+            - configMapRef: {name: agent-server-config}
+            - secretRef: {name: agent-server-keys-v5} # wait for the complete key map (v5: the eval runner's key)
+            - secretRef: {name: agent-server-token}   # APS_TOKEN_SECRET
+            - secretRef: {name: agent-server-events}  # APS_NATS_USER/PASSWORD, APS_WEBHOOK_GITHUB_SECRET
+            - secretRef: {name: agent-server-langsmith, optional: true}  # LANGSMITH_API_KEY (tracing)
+            - secretRef: {name: agent-server-anthropic}  # ANTHROPIC_API_KEY (HARNESS_FRONTIER: the sites' agents)
+            - secretRef: {name: agent-server-repos, optional: true}      # HARNESS_REPOS_GITHUB_APP_*, HARNESS_GITHUB_APP_* (fetch_repository, open_pull_request)
+            - secretRef: {name: agent-server-publish, optional: true}    # HARNESS_PUBLISH_DSNS (Quantlay's reports)
+            - secretRef: {name: agent-server-axis, optional: true}       # HARNESS_AXIS_KEY (Axis Learning's household reads)
+            - secretRef: {name: agent-server-langfuse, optional: true}   # LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY (platform/langfuse)
+          env:
+            - name: HARNESS_PG_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+            # LangGraph's checkpointer and store: threads, their records and runs survive restarts.
+            # hnsw.iterative_scan (pgvector 0.8): a search in one namespace keeps scanning the HNSW index until it has
+            # its matches. Without it the index gives the 40 nearest of all 30,000 vectors (hnsw.ef_search) and the
+            # namespace filter runs after, so a library small beside Quantlay's research knowledge got nothing back and
+            # no error: on 2026-12-08 resume-docs (1,965 passages) returned 0 for every question, and with this 5.
+            - name: APS_DATABASE
+              value: postgresql://agent_harness:$(HARNESS_PG_PASSWORD)@postgres.harness.internal:5432/agent_harness?options=-c%20hnsw.iterative_scan%3Drelaxed_order
+            - name: TAVILY_API_KEY
+              valueFrom: {secretKeyRef: {name: web-credentials, key: tavily-api-key}}
+            - name: CLOUDFLARE_API_TOKEN
+              valueFrom: {secretKeyRef: {name: cloudflare-token, key: CLOUDFLARE_API_TOKEN, optional: true}}
+            - {name: HOME, value: /tmp}
+          ports: [{name: http, containerPort: 2026}]
+          # read_documents (agent-harness, harness.documents) extracts documents' text in this process with NeMo
+          # Retriever: its libraries and a document's pages need room the server alone didn't.
+          # 6Gi (owner 2026-10-15): at 3Gi the research team's report runs OOM-killed the server every few hours
+          resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 6Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: policy, mountPath: /etc/agent-server, readOnly: true}
+          # `/` is the health check; at start the server reads the arms' windows and the MCP servers' tools
+          startupProbe: {httpGet: {path: /, port: 2026}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /, port: 2026}, timeoutSeconds: 5, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /, port: 2026}, timeoutSeconds: 5, periodSeconds: 20, failureThreshold: 3}
+      volumes:
+        # fetch_repository downloads a repository's archive here and repacks its files before they go to the sandbox
+        # (quantlay's are about 190 MB each); past the limit the kubelet evicts the pod, and every run in flight ends.
+        - {name: tmp, emptyDir: {sizeLimit: 3Gi}}
+        - {name: policy, configMap: {name: agent-server-policy}}
+---
+# The profile bootstrap: one writer installs HARNESS_AGENT_PROFILES into the server's store, as agent-harness's
+# installer requires (docs/PLATFORM_AGENT_INTEGRATION.md: single writer, run once, then off). It runs in the server's
+# own image (the harness's platform image plus the server), so it installs only records the running server can read:
+# on the platform image alone it ran ahead of the server's rebuild, wrote quantlay-desk's new `tensors` scope, and the
+# older server's listing (its health) failed until it caught up (2026-10-09). Flux recreates it when the server image
+# moves (the force annotation: a Job's template is immutable), so a new harness release installs its profiles with
+# the server that serves them. Unchanged records stay as they are. A changed one fails this Job, and the
+# server keeps serving the version it has, until someone reviews it and sets HARNESS_PROFILE_UPDATE=1 here.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agent-server-profiles
+  namespace: agent-harness
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: agent-server-profiles}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: profiles
+          image: registry.local:5000/agent-harness/agent-server   # digest: kustomization.yaml images (agent-protocol CI)
+          command:
+            - python
+            - -c
+            - |
+              import asyncio, json, os, time
+              import psycopg
+              from langgraph.store.postgres import PostgresStore
+              from agent_harness.agents.profiles import install_from_env
+              from agent_harness.backend.store import server_index
+              from agent_harness.context import fleet
+              from agent_harness.context.fleet import served
+              cards = asyncio.run(served(fleet())).cards
+              for attempt in range(30):   # the database (or its private name) may come up after this pod: wait 10 min
+                  try:
+                      with PostgresStore.from_conn_string(os.environ["APS_DATABASE"], index=server_index()) as store:
+                          store.setup()
+                          report = install_from_env(store, os.environ, cards=cards)
+                      break
+                  except psycopg.OperationalError as error:
+                      print(f"the store isn't reachable yet ({type(error).__name__}); trying again in 20 s", flush=True)
+                      time.sleep(20)
+              else:
+                  raise SystemExit("the store stayed unreachable for 10 minutes")
+              print(json.dumps(report, default=str, sort_keys=True))   # installed, unchanged and seeded, as the installer reports them
+          envFrom:
+            - configMapRef: {name: agent-server-config}   # HARNESS_MODEL_FLEET
+          env:
+            # The profiles to install (agent-harness agents/profiles.py, docs/PLATFORM_AGENT_INTEGRATION.md): one
+            # tenant per audience, as the installer requires; the platform keys and Access bind callers to them.
+            # Here, not in agent-server-config: editing the list changes this Job, so Flux recreates it and it runs.
+            # harness (2026-10-08): harness-engineer, the tuning loop's agent (docs/TUNING.md), on Super, with the
+            # loop's tools and GitHub's read tools (the in-cluster github-mcp).
+            # harness.events (2026-10-08, agent-harness docs/EVENTS.md): the estate-internal agents, the tenant GitHub's
+            # webhooks land in, may subscribe to events and be woken by them. Not the public tenants' agents (résumé
+            # visitors, Quantlay readers): a visitor's run could subscribe and start runs. Nor the household's.
+            # general (2026-10-09, agent-harness docs/WORKFLOWS.md): the research swarm. The planner on Super; two
+            # Lightning researchers on the web (SearXNG, Tavily, the browser), Omni on what is visual (the browsers),
+            # (Qwen dropped 2026-10-12, owner: "drop qwen, kill it, do not need anymore"); read_documents (harness.documents, NeMo Retriever) for
+            # all. engineering: the engineering manager, with GitHub's read tools.
+            # core (2026-10-12, agent-harness #108/#109/#114): front (Omni) talks with people; lead (Super) runs complex
+            # work and the estate; worker (Lightning) reviews every platform repository's pull requests from GitHub's webhook
+            # events (the subscriptions above, acting for platform:github, so agent-harness platforms/github/AGENTS.md
+            # is their overlay) with the flux and gh-fix-ci skills, and escalates to lead; omni is lead's worker on
+            # Omni. worker and lead read GitHub through github-mcp (read-only): changes are made in the sandbox. worker
+            # follows a merge's CI and pipeline runs with harness.events (subscribe_events to their completions).
+            # axis-learning-lab (2026-10-12, owner: "give it its own tenant"; "only mount those to the axis learning
+            # team"): Axis Learning's lab study server calls its own team, the axis-learning group (agent-harness #117):
+            # axis-omni (Omni: copying photos, writing guides, the study helper) and axis-lightning (Lightning: the
+            # typed check), with its own key (platform axis-learning, APS_PLATFORM_KEYS above), in a tenant of its own
+            # that no business group shares (the installer refuses it). Their axis scope mounts the
+            # household a run acts for, read through Axis (HARNESS_AXIS_URL). No tools: they read what Axis sends.
+            # quantlay-readers (2026-10-16, owner: "connect the chat to the Super VL for Quantlay only, it must be about NFL
+            # football"): the Quantlay chat's Desk, quantlay-desk, runs on Super (nemotron-3-super, which spark3 serves as
+            # Super 3.5 VL, images included) and answers only NFL football: the lab session's key (platform quantlay,
+            # APS_PLATFORM_KEYS above) puts agent-harness platforms/quantlay/AGENTS.md on every question, so the rule lives
+            # there and nowhere else. The session reaches it as before (AGENT_SERVER_URL, AGENT_ID quantlay-desk).
+            # harness.sandbox (2026-10-10, agent-harness docs/AGENT_TOOLS.md): every agent, in every tenant, works in its
+            # team's sandbox (harness-python, 05-agent-sandbox.yaml) with execute, fetch_repository and the skill
+            # staging tools: a skill's scripts run wherever the skill is loaded, which the skill evaluations
+            # (workflows/skill-corpus) test. The résumé's and Quantlay's visitors share their tenant's sandbox for a
+            # window.
+            # harness.langsmith (2026-10-10, agent-harness docs/AGENT_TOOLS.md): the general planner reads the tracing
+            # project's runs and uploads the skill evaluations' datasets and code evaluators to LangSmith, with this
+            # server's own LANGSMITH_API_KEY (agent-server-langsmith), which the model and the sandbox never see.
+            # estate-ops (2026-10-10, owner: "nothing it does not have access to, just approval gates at the right
+            # level"): every MCP server and the harness's tools, beside its profile's harness.agents (the agents online,
+            # handed work over A2A) and harness.changes (a tool that changes the estate runs only inside a change a
+            # person approved once: agent-harness docs/AGENT_TOOLS.md, "Change management"). No tool-level asks.
+            - name: HARNESS_AGENT_PROFILES
+              value: >-
+                [{"tenant": "estate-internal",
+                  "profiles": ["estate", "harness", "quantmodel", "quantmodel-data", "marketing", "engineering", "general",
+                               "core"],
+                  "models": {"harness-engineer": "nemotron-3-super", "general-planner": "nemotron-3-super",
+                             "front": "nemotron-3-nano-omni", "lead": "nemotron-3-super",
+                             "worker": "nemotron-3.5-lightning", "omni": "nemotron-3-nano-omni",
+                             "general-lightning-1": "nemotron-3.5-lightning", "general-lightning-2": "nemotron-3.5-lightning",
+                             "general-omni": "nemotron-3-nano-omni"},
+                  "tools": {"harness-engineer": ["harness.tuning", "harness.sandbox", "harness.events"],
+                            "estate-ops": ["harness.events", "harness.sandbox", "harness.documents", "harness.langsmith",
+                                           "harness.tuning", "mcp.playwright.*", "mcp.searxng.*", "mcp.tavily.*",
+                                           "mcp.kubernetes.*", "mcp.flux.*", "mcp.prometheus.*", "mcp.github.*",
+                                           "mcp.chrome-devtools.*", "mcp.dbhub.*", "mcp.cloudflare.*",
+                                           "mcp.langchain-docs.*"],
+                            "quantmodel-research": ["harness.events", "harness.sandbox"],
+                            "quantmodel-data-steward": ["harness.events", "harness.sandbox"],
+                            "marketing-team": ["harness.events", "harness.sandbox"],
+                            "marketing-research": ["harness.events", "harness.sandbox"],
+                            "marketing-strategy": ["harness.events", "harness.sandbox"],
+                            "marketing-copy": ["harness.events", "harness.sandbox"],
+                            "marketing-creative": ["harness.events", "harness.sandbox"],
+                            "marketing-claims": ["harness.events", "harness.sandbox"],
+                            "marketing-analytics": ["harness.events", "harness.sandbox"],
+                            "engineering-manager": ["harness.events", "mcp.github.*", "harness.sandbox"],
+                            "general-planner": ["harness.documents", "harness.events", "harness.sandbox", "harness.langsmith"],
+                            "general-lightning-1": ["harness.documents", "harness.sandbox", "mcp.searxng.*", "mcp.tavily.*", "mcp.playwright.*"],
+                            "general-lightning-2": ["harness.documents", "harness.sandbox", "mcp.searxng.*", "mcp.tavily.*", "mcp.playwright.*"],
+                            "general-omni": ["harness.documents", "harness.sandbox", "mcp.playwright.*", "mcp.chrome-devtools.*"],
+                            "worker": ["harness.documents", "harness.sandbox", "harness.events", "mcp.github.*"],
+                            "lead": ["harness.documents", "harness.sandbox", "harness.events", "mcp.github.*"]}},
+                 {"tenant": "axis-learning-lab", "profiles": ["axis-learning"],
+                  "models": {"axis-omni": "nemotron-3-nano-omni", "axis-lightning": "nemotron-3.5-lightning"}},
+                 {"tenant": "quantlay-readers", "profiles": ["quantlay"],
+                  "routes": {"quantlay-desk": "haiku"},
+                  "tools": {"quantlay-desk": ["harness.sandbox"]}},
+                 {"tenant": "quantlay-research-lab", "profiles": ["quantlay-research"],
+                  "routes": {"quantlay-report-writer": "haiku"}},
+                 {"tenant": "quantlay-research-prod", "profiles": ["quantlay-research"],
+                  "routes": {"quantlay-report-writer": "haiku"}},
+                 {"tenant": "resume-visitors", "profiles": ["resume"],
+                  "routes": {"resume-ask": "haiku"},
+                  "tools": {"resume-ask": ["harness.sandbox"]},
+                  "arms": {"resume-ask": {"haiku": {"route": "haiku"}, "super": {"model": "nemotron-3-super"},
+                                          "rerank": {"route": "haiku", "ranker": "rerank"},
+                                          "euler": {"route": "haiku", "ranker": "euler_frenet"}}}},
+                 {"tenant": "household-private", "profiles": ["family"],
+                  "tools": {"family-assistant": ["harness.sandbox"]}}]
+            # `arms` rerank and euler (owner 2026-12-08: show where Euler-Frenet beats regular RAG): resume-ask on Haiku with
+            # only its retrieve-first ranker changed, the cross-encoder (resume-ask-eval-rerank) or the Euler-Frenet kernel
+            # (resume-ask-eval-euler); resume-ask-eval-haiku is the cosine arm. The same budget, prompt and model.
+            # `arms` (resume-visitors; owner 2026-12-08, Super "as b testing" to Haiku): eval-only siblings of resume-ask,
+            # resume-ask-eval-haiku (route haiku, the A arm) and resume-ask-eval-super (nemotron-3-super, vllm-super on
+            # spark3, the B arm), each the live record with only its route or model changed (eval_record_hash). The
+            # eval runner (agent-harness scripts/run_evals.py --arm, platform evals) runs them, and so does the résumé's
+            # public Lab (owner 2026-12-08: "the site runs the eval arms"; live-resume /lab, platform resume, the same
+            # tenant): it asks for resume-ask-eval-haiku and resume-ask-eval-super and no other agent, the visitor never
+            # naming one, behind Cloudflare Turnstile, a session cookie, limits per address and for everyone, and a
+            # $20-a-day cap on Haiku counted from each run's usage. agent-server-policy (above) lets it: it forbids only
+            # anonymous callers and the events platform's worker runs, so a named platform may run any agent in its tenant.
+            # quantlay-report-writer on the route `haiku` (owner 2026-12-08: "the reports can be offloaded to haiku for now ...
+            # so we can local for development"): Super stays free for development. Lab and prod share the one record
+            # (profiles._shared), so both move. About 0.6-3M input tokens a report, mostly cache reads: some $0.05-0.25 each.
+            # The tools above change existing records (new versions): reviewed here, so the installer may write them.
+            # Harness releases that change a profile are reviewed as agent-harness PRs before their image reaches here.
+            - {name: HARNESS_PROFILE_UPDATE, value: "1"}
+            # The records the installer wrote before it kept digests (agent-harness 0d0a290, 2026-10-10) can't be told
+            # from hand edits, so they stayed drift and every grant above since never landed: general-planner was still
+            # v2, without harness.langsmith. Checked against the stored records (agent-harness #87): taking them over
+            # only adds grants, no tool, memory or model lost. Once taken over they are the installer's own; the list
+            # is the record of that decision, reviewed by merging it.
+            # quantlay-report-writer (2026-12-08): its stored v2 carries no installer digest, so the move to the route
+            # `haiku` (#901) stayed drift; its content matched the profile exactly before that change (digest ac6f104d...),
+            # so taking it over changes the model alone.
+            - name: HARNESS_PROFILE_ADOPT
+              value: >-
+                ["estate-ops", "harness-engineer", "quantmodel-research", "quantmodel-data-steward",
+                 "marketing-research", "marketing-strategy", "marketing-copy", "marketing-creative", "marketing-claims",
+                 "marketing-analytics", "marketing-team", "engineering-manager", "general-lightning-1",
+                 "general-lightning-2", "general-omni", "general-planner", "quantlay-desk",
+                 "resume-ask", "family-assistant", "quantlay-report-writer"]
+            - name: HARNESS_PG_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+            - name: APS_DATABASE
+              value: postgresql://agent_harness:$(HARNESS_PG_PASSWORD)@postgres.harness.internal:5432/agent_harness
+            - {name: HOME, value: /tmp}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 128Mi}}
+

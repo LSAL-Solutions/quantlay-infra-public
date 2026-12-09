@@ -1,0 +1,69 @@
+# Dagster's metadata database: one postgres:17 on spark1 (the producer volume lives on spark3, so the
+# state is spread), local-path 20 Gi. Plain StatefulSet rather than an operator: one small database
+# does not earn CloudNativePG's CRDs; move when a second database arrives. Nightly dumps: 31-postgres-dump.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dagster-postgresql
+  namespace: ml
+  labels: { app.kubernetes.io/name: dagster-postgresql, app.kubernetes.io/part-of: dagster }
+spec:
+  selector: { app.kubernetes.io/name: dagster-postgresql }
+  ports: [{ name: postgres, port: 5432, targetPort: postgres }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dagster-postgresql
+  namespace: ml
+  labels: { app.kubernetes.io/name: dagster-postgresql, app.kubernetes.io/part-of: dagster }
+  annotations: { quantlay.world/manifest: platform/ml/30-postgres.yaml }
+spec:
+  serviceName: dagster-postgresql
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dagster-postgresql, app.kubernetes.io/part-of: dagster }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: spark1 }
+      securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: postgres
+          image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+          env:
+            - { name: POSTGRES_USER, value: dagster }
+            - { name: POSTGRES_DB, value: dagster }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: dagster-postgres, key: postgresql-password } }
+          # NVMe tuning (owner 2026-10-07, servermania.com "PostgreSQL NVMe tuning", scaled to this container):
+          # the planner prices random reads as NVMe does (random_page_cost 1.1, I/O concurrency 200), WAL is
+          # lz4-compressed (full-page images were most of it) and checkpoints come every 15 minutes, autovacuum
+          # keeps up with rows rewritten in place and tables only appended to, JIT is off (every query is short).
+          # Memory: shared_buffers 25% of the limit, effective_cache_size about 62% (the page cache counts against
+          # the same cgroup). Durability unchanged: synchronous_commit and full_page_writes stay on.
+          # Dagster's metadata: heartbeats and key-value rows rewritten all day, run events and ticks appended.
+          args: [-c, shared_buffers=512MB, -c, effective_cache_size=1280MB, -c, maintenance_work_mem=128MB,
+                 -c, max_connections=200, -c, max_wal_size=2GB,
+                 -c, random_page_cost=1.1, -c, effective_io_concurrency=200, -c, maintenance_io_concurrency=200,
+                 -c, wal_compression=lz4, -c, checkpoint_timeout=15min, -c, min_wal_size=256MB,
+                 -c, autovacuum_vacuum_scale_factor=0.05, -c, autovacuum_analyze_scale_factor=0.02,
+                 -c, autovacuum_vacuum_insert_scale_factor=0.05, -c, jit=off]
+          ports: [{ name: postgres, containerPort: 5432 }]
+          readinessProbe: { exec: { command: [pg_isready, -U, dagster, -d, dagster] }, periodSeconds: 10 }
+          livenessProbe: { exec: { command: [pg_isready, -U, dagster, -d, dagster] }, initialDelaySeconds: 30, periodSeconds: 30 }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }
+      volumes:
+        - name: run
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources: { requests: { storage: 20Gi } }

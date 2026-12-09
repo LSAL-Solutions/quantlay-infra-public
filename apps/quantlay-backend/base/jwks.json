@@ -1,0 +1,13 @@
+{
+  "keys": [
+    {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "ppqd-ATka1hodOqZPegu_VkB4LGXqWFiwHnO6uKL4DU",
+      "y": "P0Tu731_CqH6i5HhHZ8ZLXnE5CMOTrWamx66IdKCLEw",
+      "kid": "quantlay-anon-2026-10",
+      "alg": "ES256",
+      "use": "sig"
+    }
+  ]
+}

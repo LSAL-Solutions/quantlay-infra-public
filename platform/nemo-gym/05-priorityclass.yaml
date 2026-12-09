@@ -1,0 +1,11 @@
+# Where a training run stands on a busy node: above the arm that yields (llm-yields −100, Super), so a run
+# evicts Super for its night; below every ordinary pod (priority 0, the weekly refit among them), so they
+# evict a run instead. A run checkpoints and resumes the next night (platform/nemo-gym/30-runner.yaml).
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: training-batch
+value: -10
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: A training run (nemo-gym) that steps aside for any service or the weekly refit, and moves Super aside for its window.

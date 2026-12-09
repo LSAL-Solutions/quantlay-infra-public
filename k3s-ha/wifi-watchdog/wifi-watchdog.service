@@ -1,0 +1,8 @@
+[Unit]
+Description=Reconnect the WiFi when NetworkManager has given up on it
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wifi-watchdog.sh

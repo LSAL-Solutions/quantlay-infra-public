@@ -1,0 +1,141 @@
+# Default deny, then exactly what each part needs. Pod labels: the chart's control plane carries
+# component=dagster-webserver / dagster-daemon; run pods carry dagster/run-id; code locations (the app
+# session's Deployments, from code-location.template.yaml) carry app.kubernetes.io/component=code-location;
+# Postgres and the dump job are ours. The kube API is the three servers' node IPs on 6443 (the launcher
+# creates Jobs); NATS is spark1 + spark3 on 4222 (spark2 is a voter and never takes clients).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: ml }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: ml }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]                                           # kubelet probes (cni0)
+---
+# The control plane: webserver (UI + GraphQL) and daemon (queue, schedules, sensors, run monitoring).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dagster-control-plane, namespace: ml }
+spec:
+  podSelector:
+    matchExpressions: [{ key: component, operator: In, values: [dagster-webserver, dagster-daemon] }]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }      # the console (GraphQL), Prometheus, the platform tunnel's connectors
+      ports: [{ protocol: TCP, port: 80 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: code-location } } }]
+      ports: [{ protocol: TCP, port: 3030 }]
+    - to:                                                                                        # the kube API (the run launcher creates Jobs; run monitoring reads them)
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.12.2/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 6443 }]
+---
+# Code locations: gRPC servers the control plane calls; they read the database for sensor and schedule
+# evaluations and nothing else (the app session widens this in its own manifest if a definition must).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: code-locations, namespace: ml }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: code-location } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: component, operator: In, values: [dagster-webserver, dagster-daemon] }] }
+      ports: [{ protocol: TCP, port: 3030 }]
+  egress:
+    - to:                                                                                        # the data lake's S3 (Garage)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# Run pods (Jobs the launcher creates): the database, NATS, the internet on 443 (nflverse releases on
+# GitHub, ESPN, the NFL statboard, the odds API) and the kube API (a k8s step executor, if used).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: runs, namespace: ml }
+spec:
+  podSelector:
+    matchExpressions: [{ key: dagster/run-id, operator: Exists }]
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:                                                                                        # the data lake's S3 (Garage)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]
+    - to:
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.12.2/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 6443 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: postgres, namespace: ml }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: {} }]                                                                 # anything in ml, on the database port only
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: postgres-dump, namespace: ml }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgres-dump } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dagster-postgresql } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# The live pods (owner 2026-10-02: live, full move; one Deployment per env, label component=live): the engine
+# binds 127.0.0.1 and the probes are exec, so no ingress. Out: NATS on spark1/spark3 (the live KV and
+# announcements), ESPN over the internet, and the reports writer's model arm (chat.llm:8600; 8601 if the alias moves).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: live, namespace: ml }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: live } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]   # site.api.espn.com, sports.core.api.espn.com
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+      ports: [{ protocol: TCP, port: 8600 }, { protocol: TCP, port: 8601 }]
+    - to:                                               # the agent server: a game checkpoint's ready event (the sync)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: agent-server } }
+      ports: [{ protocol: TCP, port: 2026 }]

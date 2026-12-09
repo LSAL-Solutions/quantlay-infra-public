@@ -1,0 +1,12 @@
+[Unit]
+Description=Receive spark2 netconsole/memlog datagrams (UDP 6666) into /var/log/udplog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/udplog-rx.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

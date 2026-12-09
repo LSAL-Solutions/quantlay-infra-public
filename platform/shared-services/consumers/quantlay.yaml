@@ -1,0 +1,22 @@
+# Applied by the app session with the owner's go (2026-10-02, "apply #2"): the prod namespace reads
+# its secrets from OpenBao through role `quantlay` (policy quantlay-prod-read). Recorded here so the
+# repo matches the cluster; the ExternalSecrets for nats-live-writer and nats-data ride with the
+# live-engine rollout (apps/quantlay/base/live-engine.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: secrets-reader, namespace: quantlay }
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: { name: openbao, namespace: quantlay }
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: quantlay
+          serviceAccountRef: { name: secrets-reader }

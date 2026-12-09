@@ -1,0 +1,208 @@
+# Reranker: NVIDIA's Llama-Nemotron-Rerank-1B-v2 on vLLM v0.31.0, the "cosine + reranker" arm of the agent harness's
+# retrieval A/B for the résumé agent (cosine alone vs cosine + this cross-encoder vs the custom Euler-Frenet ranker).
+# The agent server (agent-harness namespace) and the eval runner on the host call it; nothing else does. Not a chat
+# arm: the fleet's chat routing never sends here. Owner 2026-12-08: "spark 1 should have room" (spark1 has about
+# 86 GB of its 121 GB unified memory available), so it sits beside the embedding arm (34-vllm-embed.yaml) and the rest
+# of spark1's arms.
+#
+# The model: nvidia/llama-nemotron-rerank-1b-v2 @ 828765652b05bd439c9789d2a6d093db1caa1443 (Hugging Face's `sha` for
+# main on 2026-12-08, last modified 2026-08-26). License OpenMDW-1.1 (https://openmdw.ai/license/1-1/), with the Llama
+# 3.2 Community Model License as additional information ("Built with Llama"); ready for commercial use; not gated, so
+# no token is needed to fetch it. A Llama-3.2-1B fine-tune turned cross-encoder: 16 layers, hidden 2,048, bidirectional
+# attention, mean pooling, a one-logit classification head (`score.weight` [1, 2048] in the checkpoint), BF16,
+# model.safetensors 2,471,649,792 bytes (2.3 GiB), sha256 7d60ff24db62fe6a639c4c6f4aeac3a3b32ed20939ab72a0be4b019c2219e5e0
+# as Hugging Face publishes it. Trained for questions over passages, up to 8,192 tokens, 26 languages. Output is one raw
+# logit per (query, passage) pair.
+# Checked on this image before deploying (CPU-only ModelConfig on the snapshot's files, 2026-12-08): the architecture
+# LlamaBidirectionalForSequenceClassification is in vLLM's registry, runner pooling (what auto resolves to as well),
+# convert none (the architecture is already a classifier), attention encoder_only, pooler MEAN (config "pooling": avg).
+#
+# --trust-remote-code: the card asks for it and the config needs it (auto_map -> llama_bidirectional_model.py, model_type
+# llama_bidirec; without it the config does not load). The file is the snapshot's own, pinned by the revision above
+# (sha256 f0911d5b1ff55fed248a0f10a9a5dea5af3e61425b0d00617404688a3b4b3196; imports only torch and transformers), and the
+# pod runs HF_HUB_OFFLINE=1, so nothing is fetched at start.
+#
+# The score template (card, "vLLM Usage": "A score template must be provided via --chat-template ... Without it, the
+# question:... passage:... prompt format is not applied and results will be incorrect"): the ConfigMap below holds the
+# card's file byte for byte, `question:<query> \n \n passage:<document>` with no trailing newline, which is why it is a
+# one-line quoted string and not a block scalar (a block scalar would add a trailing newline and keep fragile trailing
+# spaces). vLLM renders it with the query and the document as two messages (roles "query" and "document") and then
+# tokenizes with the BOS token, as the card's transformers example does. Changing the template: bump the pod template's
+# template-revision annotation so the pod restarts (the server reads the file once at start).
+#
+# Endpoint (vLLM's Jina/Cohere-compatible rerank API, port 8605, name vllm-rerank.llm.internal, ClusterIP 10.43.1.28;
+# /v1/rerank and /v2/rerank answer too):
+#   curl -s http://vllm-rerank.llm.internal:8605/rerank -H 'Content-Type: application/json' -d '{
+#     "model": "llama-nemotron-rerank-1b-v2",
+#     "query": "how much protein should a female eat?",
+#     "documents": ["As a general guideline, the CDC average requirement of protein for women ages 19 to 70 is 46 grams per day.",
+#                   "Definition of summit for English Language Learners. : 1  the highest point of a mountain",
+#                   "Calorie intake should not fall below 1,200 a day in women or 1,500 a day in men."],
+#     "top_n": 3}'
+#   -> {"id": "rerank-...", "model": "llama-nemotron-rerank-1b-v2", "usage": {"prompt_tokens": N, "total_tokens": N},
+#       "results": [{"index": 0, "document": {"text": "..."}, "relevance_score": 1.0},      # values illustrative
+#                   {"index": 2, "document": {"text": "..."}, "relevance_score": 0.43},
+#                   {"index": 1, "document": {"text": "..."}, "relevance_score": 0.0}]}
+# Results come best first and cut to top_n (0 or absent = all); index is the position in the request's documents.
+# relevance_score is sigmoid(logit) in (0, 1): vLLM applies the classifier's activation by default (one label). The raw
+# logits the card's transformers example prints for these three passages (20.6, -23.1, -0.26) come back with
+# "use_activation": false in the request; the order is the same either way. "max_tokens_per_doc" and
+# "max_tokens_per_query" truncate each side before the pair is built; a pair over the 8,192-token window is refused
+# with a validation error unless the request sets "truncate_prompt_tokens". The same model also answers POST /score
+# ({"model", "text_1": query, "text_2": [documents]} -> data[i].score, in request order, no sorting), and GET /health,
+# /v1/models and /metrics. Documents go in as plain text; the template adds "question:" and "passage:" itself.
+#
+# Memory (UMA exhaustion resets a Spark node, so every number is explicit and small): --gpu-memory-utilization=0.05 is
+# the bookkeeping fraction of the card's 121 GB (about 6 GiB), a little above the embedding arm's 0.04 because these
+# weights are 2.3 GiB, not 1; --kv-cache-memory-bytes pins the KV budget at 512 MiB, which overrides the fraction (the
+# fraction floats on unified memory: README "Traps"), so the footprint is weights 2.3 GiB + KV 0.5 GiB + activations and
+# compile/graph memory for at most 8,192 tokens in a step, roughly 4 to 5 GiB of driver pages in all. Attention is
+# encoder-only (no decode, no growing cache), so the KV budget is a floor, as for the embedding arm. --max-model-len=8192
+# is the card's window; --max-num-batched-tokens=8192 equals it because an encoder-only model scores a whole sequence
+# in one step, and a request with N documents is N sequences of at most that many tokens, scored 32 at a time
+# (--max-num-seqs=32, as the embedding arm). The cgroup sees only the host-side process: the embedding arm runs about
+# 4.9 GiB there, so this requests 5 GiB and limits 12 GiB (the load reads a 2.3 GiB file through the page cache, which
+# the cgroup counts and can reclaim; a memcg kill mid-load would loop). Raise the limit before raising anything above.
+#
+# Weights: no Job or init container fetches any arm's weights; they are put in spark1's Hugging Face hub by hand, as
+# leoc619 on spark1, into the default cache (~/.cache/huggingface/hub, the hostPath mounted read-only below), by
+# snapshot (README "Model identity"), as the embedding arm's were on 2026-10-07 and the LTX weights are
+# (video-ltx/extra_model_paths.yaml). Not gated, so no token. The pod does not start (the path below is missing, and
+# the engine exits) until this has been run once; pytorch_model.bin is a 2.5 GB duplicate of the safetensors and is
+# left out:
+#   hf download nvidia/llama-nemotron-rerank-1b-v2 --revision 828765652b05bd439c9789d2a6d093db1caa1443 \
+#     --include config.json llama_bidirectional_model.py model.safetensors special_tokens_map.json tokenizer.json tokenizer_config.json
+#   sha256sum ~/.cache/huggingface/hub/models--nvidia--llama-nemotron-rerank-1b-v2/snapshots/828765652b05bd439c9789d2a6d093db1caa1443/model.safetensors
+#   (must print 7d60ff24db62fe6a639c4c6f4aeac3a3b32ed20939ab72a0be4b019c2219e5e0)
+#
+# On spark1 beside the other arms; the first start compiles the model (a few minutes; the cache is kept in
+# VLLM_CACHE_ROOT, which the embedding arm shares) and the startup probe allows 15 minutes. The network rules need no
+# change: the llm namespace's internal-only policy admits the pod network and the service network (the agent server
+# runs in the pod network and has no egress policy of its own), and the host reaches the ClusterIP as it does the
+# embedding arm's.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-rerank-score-template
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-rerank, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: rerank }
+data:
+  # The model card's nemotron-rerank.jinja, exactly: "question:" + the query + " \n \n " + "passage:" + the document.
+  nemotron-rerank.jinja: "question:{{ (messages | selectattr(\"role\", \"eq\", \"query\") | first).content }} \n \n passage:{{ (messages | selectattr(\"role\", \"eq\", \"document\") | first).content }}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-rerank
+  namespace: llm
+  annotations:
+    quantlay.world/manifest: platform/llm/36-vllm-rerank.yaml   # where the console's scale/rollback PRs edit this object
+  labels: { app.kubernetes.io/name: vllm-rerank, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: rerank }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: vllm-rerank }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vllm-rerank, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: rerank }
+      annotations:
+        # The server reads the score template once, at start: bump this with any change to the ConfigMap above.
+        quantlay.world/template-revision: "2026-12-08 the model card's template"
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector: { kubernetes.io/hostname: spark1 }
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      initContainers:
+        # Flush the page cache before the engine starts, as every vLLM deployment does (owner 2026-10-06; see
+        # 32-vllm-super.yaml for the why). The janitor's own script and image, once, forced.
+        - name: flush-page-cache
+          image: docker.io/library/busybox@sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c  # 1.37.0 arm64, as the janitor
+          command: [sh, /janitor/page-cache-janitor.sh]
+          env:
+            - name: NODE
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - { name: ONCE, value: "1" }
+            - { name: FREE_MIN_GIB, value: "1000" }   # always drop, once
+          securityContext:
+            privileged: true
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 16Mi }
+          volumeMounts:
+            - { name: janitor, mountPath: /janitor, readOnly: true }
+      containers:
+        - name: vllm
+          image: registry.local:5000/vllm/vllm-openai@sha256:3f7dd5b777d34d1724456ce71f87385dca288c3bb23029ab27dee358f5d2b971  # v0.31.0
+          args:
+            # By snapshot path, as every arm (README "Model identity"); put into spark1's hub by hand (see "Weights" above).
+            - /hf/hub/models--nvidia--llama-nemotron-rerank-1b-v2/snapshots/828765652b05bd439c9789d2a6d093db1caa1443
+            - --served-model-name=llama-nemotron-rerank-1b-v2
+            - --host=0.0.0.0
+            - --port=8605
+            - --runner=pooling
+            - --trust-remote-code
+            - --chat-template=/score-template/nemotron-rerank.jinja
+            - --gpu-memory-utilization=0.05
+            - --kv-cache-memory-bytes=536870912
+            - --max-model-len=8192
+            - --max-num-seqs=32
+            - --max-num-batched-tokens=8192
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            - { name: HOME, value: /home/vllm }
+            - { name: HF_HOME, value: /hf }
+            - { name: VLLM_CACHE_ROOT, value: /vllm-cache }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: compute }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: expandable_segments:True }
+            - { name: VLLM_LOGGING_LEVEL, value: INFO }
+          ports:
+            - { name: http, containerPort: 8605 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 90   # the first start compiles the model and captures graphs: up to 15 minutes
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: { cpu: "1", memory: 5Gi }
+            limits: { memory: 12Gi }
+          volumeMounts:
+            - { name: home, mountPath: /home/vllm }
+            - { name: hf-home, mountPath: /hf }
+            - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+            - { name: vllm-cache, mountPath: /vllm-cache }
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: score-template, mountPath: /score-template, readOnly: true }
+      volumes:
+        - name: home
+          emptyDir: {}
+        - name: hf-home
+          emptyDir: {}
+        - name: hf-hub
+          hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+        - name: vllm-cache
+          hostPath: { path: /home/leoc619/.cache/vllm-k3s, type: Directory }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
+        - name: janitor
+          configMap: { name: page-cache-janitor }
+        - name: score-template
+          configMap: { name: vllm-rerank-score-template }

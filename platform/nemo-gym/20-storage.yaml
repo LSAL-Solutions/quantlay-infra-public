@@ -1,0 +1,12 @@
+# The runs' working volume on spark3 (local-path binds on first use; every run carries nodeSelector spark3):
+#   /work/base/<name>              bf16 base checkpoints, each with a sha256 manifest (prefetch.job.template.yaml)
+#   /work/runs/<recipe>/<run>      the run's checkpoints and logs: a run that spans nights resumes from here
+#   /work/cache                    HF downloads, the HF→Megatron conversion cache, Gym venvs
+# In platform/ (prune off) so a run's checkpoints outlive any change to apps/nemo-gym.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: nemo-gym-work, namespace: nemo-gym }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 600Gi } }

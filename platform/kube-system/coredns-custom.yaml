@@ -1,0 +1,68 @@
+# Private DNS zones served by CoreDNS. k3s imports /etc/coredns/custom/*.override into the main
+# server block and *.server as extra blocks (both kept by the managed coredns.yaml).
+#
+# llm.internal is the llm namespace's private zone: <service>.llm.internal resolves to that
+# Service's ClusterIP from every pod (vllm-omni.llm.internal, vllm-lightning.llm.internal,
+# chat.llm.internal = the role alias). The documented CoreDNS form: a suffix rewrite onto the
+# namespace's cluster.local names with `answer auto` reverting the names in the reply — one hop,
+# no regex, no loopback forward. Search-path expansions (x.llm.internal.svc.cluster.local) do not
+# end in the suffix, so they fall through to NXDOMAIN as they should.
+#
+# harness.internal is the agent-harness namespace's private zone, the same way: agent-server.harness.internal is
+# the agent server's pinned ClusterIP (10.43.1.31), the name its clients use.
+#
+# platform.internal is the platform Gateway's zone: every <name>.platform.internal answers the Gateway's Service
+# (platform-gateway/platform, pinned at 10.43.1.32), and the Gateway routes by host (agents.platform.internal = the
+# agent server). A new name is an HTTPRoute, never a DNS edit. answer auto hands the queried name back.
+#
+# wwi.internal predates this file (created 2026-08-30 by hand) and is kept byte for byte; it uses
+# the older zone-block + loopback-forward pattern and can move to the same override form later.
+#
+# Owner applies (kube-system): sudo -n k3s kubectl apply -f platform/kube-system/coredns-custom.yaml
+# CoreDNS's reload plugin picks the change up within a minute and keeps the old config if the new
+# one fails to parse. Verify from a pod: nslookup chat.llm.internal; nslookup agent-server.harness.internal;
+# nslookup agents.platform.internal
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  registry.override: |
+    # registry.local = the registry Service (infra). A rewrite, not a hosts block: k3s's Corefile already
+    # carries one hosts plugin (NodeHosts) and CoreDNS allows one per server block. answer auto hands the
+    # queried name back. Pods then pull and push registry.local:5000 by name.
+    rewrite stop {
+        name exact registry.local. registry.infra.svc.cluster.local.
+        answer auto
+    }
+  llm.override: |
+    # *.llm.internal = the Services of the llm namespace, reachable through the mesh from any namespace
+    # the llm NetworkPolicy admits (chat.llm.internal:8600 = the chat Service, vllm-omni / vllm-lightning).
+    rewrite stop {
+        name suffix .llm.internal. .llm.svc.cluster.local.
+        answer auto
+    }
+  harness.override: |
+    # *.harness.internal = the Services of the agent-harness namespace: agent-server.harness.internal:2026 (the agent
+    # server, pinned at 10.43.1.31), postgres.harness.internal, the MCP servers. Same form as llm.internal.
+    rewrite stop {
+        name suffix .harness.internal. .agent-harness.svc.cluster.local.
+        answer auto
+    }
+  platform.override: |
+    # *.platform.internal = the platform Gateway (platform/gateway/20-platform-gateway.yaml); one label deep.
+    rewrite stop {
+        name regex ^[a-z0-9-]+\.platform\.internal\.$ platform.platform-gateway.svc.cluster.local.
+        answer auto
+    }
+  wwi.server: |
+    wwi.internal:53 {
+        errors
+        cache 30
+        rewrite continue {
+          name regex (.*)\.wwi\.internal {1}.wwi-dev.svc.cluster.local
+          answer name (.*)\.wwi-dev\.svc\.cluster\.local {1}.wwi.internal
+        }
+        forward . 127.0.0.1:53
+    }

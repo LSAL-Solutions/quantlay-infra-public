@@ -1,0 +1,16 @@
+# personal (owner 2026-10-06: "resume server will run in personal ns"): Leo's own sites, first the live résumé.
+# harness-platform-access lets its pods reach the harness's agent server (agent-harness/agent-server:2026), where
+# every route checks the caller's platform key.
+#
+# Default deny with the résumé's own rules (10-networkpolicies.yaml), and the restricted pod security level:
+# the namespace held nothing else when they landed (owner 2026-10-06: "no pods, nothing running").
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: personal
+  labels:
+    quantlay.world/tier: personal
+    app.kubernetes.io/part-of: personal
+    harness-platform-access: "true"     # may call the harness's agent server (agent-harness :2026)
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted

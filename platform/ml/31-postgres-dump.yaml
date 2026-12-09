@@ -1,0 +1,51 @@
+# Nightly pg_dump of Dagster's database to a volume on spark3 (the other node), 14 days kept.
+# Restore: `gunzip -c <file> | psql -h dagster-postgresql -U dagster dagster` from any pod in ml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: dagster-postgres-dumps, namespace: ml }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: dagster-postgres-dump, namespace: ml }
+spec:
+  schedule: "40 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 259200
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: dagster-postgres-dump }
+        spec:
+          restartPolicy: Never
+          nodeSelector: { kubernetes.io/hostname: spark3 }
+          securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: dump
+              image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  out=/dumps/dagster-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+                  pg_dump -h dagster-postgresql -U dagster dagster | gzip > "$out"
+                  ls -l "$out"
+                  find /dumps -name 'dagster-*.sql.gz' -mtime +14 -print -delete
+                  echo "kept: $(ls /dumps | wc -l) dump(s)"
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: dagster-postgres, key: postgresql-password } }
+              resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 512Mi } }
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+              volumeMounts:
+                - { name: dumps, mountPath: /dumps }
+          volumes:
+            - name: dumps
+              persistentVolumeClaim: { claimName: dagster-postgres-dumps }

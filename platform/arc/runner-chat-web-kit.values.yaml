@@ -1,0 +1,25 @@
+# Scale set 'chat-web-kit' for https://github.com/lcoleman0422/chat_web_kit (a personal account has no org runners,
+# so one set per repo; runner label = the set name). The kit builds no image: its CI checks the registry, lints and
+# builds the gallery, so the runner needs no buildkitd, no registry alias and no CI app secret. spark1/spark3 only.
+#   helm upgrade --install chat-web-kit oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+#     --version 0.14.1 -n arc-runners -f platform/arc/runner-chat-web-kit.values.yaml
+githubConfigUrl: https://github.com/lcoleman0422/chat_web_kit
+githubConfigSecret: arc-github-app
+runnerScaleSetName: chat-web-kit
+minRunners: 0
+maxRunners: 2
+template:
+  spec:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+    containers:
+      - name: runner
+        image: registry.local:5000/actions/actions-runner@sha256:0a22f1a531abca7fb918df5aa1764d141c5359d7c980f24679e57bc02aa7214c   # 2.337.0, mirrored (IMAGES.md)
+        command: ["/home/runner/run.sh"]
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { memory: 6Gi }

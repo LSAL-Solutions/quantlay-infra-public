@@ -1,0 +1,78 @@
+# What a visitor of the estate may read. Read-only verbs only; no wildcards; and never:
+#   secrets, configmaps (values), pods/log, pods/exec, pods/attach, pods/portforward, */proxy,
+#   serviceaccounts/token, or anything cluster-wide beyond the two lists the map needs.
+# Env values and event messages ride inside objects the visitor may read (pods, events): the ops
+# service drops them the moment it reads them (quantlay_agent ops/visitor.py).
+#
+# Cluster-wide: the nodes and the namespaces (the map's frame). The ops service keeps only the
+# visible namespaces of that list.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: estate-visitor-cluster
+rules:
+  - apiGroups: [""]
+    resources: [nodes, namespaces]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: estate-visitor-cluster
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: estate-visitor-cluster
+subjects:
+  - kind: ServiceAccount
+    name: estate-visitor
+    namespace: quantlay-ops
+---
+# Per namespace: bound only by the RoleBindings in 30-bindings.yaml (rendered from namespaces.yaml),
+# so it grants nothing anywhere else. A ClusterRole bound by a RoleBinding is namespace-scoped.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: estate-visitor-namespace
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, events, persistentvolumeclaims]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets, statefulsets, replicasets]
+    verbs: [get, list]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+# The ops service's own account (estate-reader) may act as the visitor, and as no one else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: estate-reader-acts-as-visitor
+  namespace: quantlay-ops
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [estate-visitor]
+    verbs: [impersonate]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: estate-reader-acts-as-visitor
+  namespace: quantlay-ops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: estate-reader-acts-as-visitor
+subjects:
+  - kind: ServiceAccount
+    name: estate-reader
+    namespace: quantlay-ops

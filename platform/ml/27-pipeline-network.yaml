@@ -1,0 +1,47 @@
+# The producer pipeline (apps/quantlay-pipeline; quantlay backend/src/quantlay/pipeline).
+#
+# Its runs reach the data lake, the Dagster database, NATS, and the internet on 443 (The Odds API, ESPN) through the
+# `runs` policy in 10-networkpolicies.yaml. What they must not reach by default is a backend database: only the runs
+# labelled pipeline-db-publisher (the job's run tags) get their own env's, as the roles reference_worker and odds_worker,
+# and the backend's own policy admits only that label from this namespace (apps/quantlay-backend/base/networkpolicies.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: pipeline-backend-publisher-lab, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: pipeline-db-publisher
+      quantlay.world/env: lab
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: pipeline-backend-publisher-prod, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: pipeline-db-publisher
+      quantlay.world/env: prod
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# The code location's refresh sensor lists The Odds API's events (free) to see which reads are due. The code-locations
+# policy gives it the lake and the Dagster database; this gives it the internet on 443 and nothing private.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: quantlay-pipeline-location, namespace: ml }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-pipeline } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }]

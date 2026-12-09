@@ -1,0 +1,153 @@
+# Nightly pg_dump of prod's database to a volume on spark1 (the database lives on spark3), 14 days kept.
+# The Python server's database (`axis` on `axis-db`, with Realtime's schemas); the Dart server's `axis_learning`
+# on `axis-postgres` is no longer dumped (owner 2026-10-11: nothing in it to keep).
+# Restore: `gunzip -c <file> | psql -h axis-db -U axis axis` from any pod in axis-learning.
+# Lab's (since 2026-10-11) goes to a Longhorn volume, 7 days kept.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: axis-postgres-dumps, namespace: axis-learning }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: axis-postgres-dump, namespace: axis-learning }
+spec:
+  schedule: "50 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 259200
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: axis-postgres-dump, app.kubernetes.io/part-of: axis-learning }
+        spec:
+          restartPolicy: Never
+          nodeSelector: { kubernetes.io/hostname: spark1 }
+          automountServiceAccountToken: false
+          securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: dump
+              image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+              command: ["/bin/bash", "-ec", "-o", "pipefail"]
+              args:
+                - |
+                  out=/dumps/axis-learning-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+                  pg_dump -h axis-db -U axis axis | gzip > "$out" || { rm -f "$out"; exit 1; }
+                  ls -l "$out"
+                  find /dumps -name 'axis-learning-*.sql.gz' -mtime +14 -print -delete
+                  echo "kept: $(ls /dumps | wc -l) dump(s)"
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: axis-postgres, key: password } }
+              resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 512Mi } }
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+              volumeMounts:
+                - { name: dumps, mountPath: /dumps }
+          volumes:
+            - name: dumps
+              persistentVolumeClaim: { claimName: axis-postgres-dumps }
+---
+# ---- lab: the same nightly dump (40 minutes after prod's), to a Longhorn volume, never on spark3
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: axis-postgres-dumps
+  namespace: axis-learning-lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: axis-postgres-dump
+  namespace: axis-learning-lab
+spec:
+  schedule: 20 4 * * *
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 259200
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: axis-postgres-dump
+            app.kubernetes.io/part-of: axis-learning
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: dump
+            image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+            command:
+            - /bin/bash
+            - -ec
+            - -o
+            - pipefail
+            args:
+            - 'out=/dumps/axis-learning-lab-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+
+              pg_dump -h axis-db -U axis axis | gzip > "$out" || { rm -f "$out"; exit 1; }
+
+              ls -l "$out"
+
+              find /dumps -name ''axis-learning-lab-*.sql.gz'' -mtime +7 -print -delete
+
+              echo "kept: $(ls /dumps | wc -l) dump(s)"
+
+              '
+            env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: axis-postgres
+                  key: password
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: dumps
+              mountPath: /dumps
+          volumes:
+          - name: dumps
+            persistentVolumeClaim:
+              claimName: axis-postgres-dumps
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                    - spark3

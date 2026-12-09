@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [00-namespace.yaml, 05-priorityclass.yaml, 10-networkpolicy.yaml, 20-services.yaml, 30-vllm-omni.yaml, 31-vllm-lightning.yaml, 32-vllm-super.yaml, 33-vllm-super-b.yaml, 34-vllm-embed.yaml, 35-video-ltx.yaml, 36-vllm-rerank.yaml, 40-page-cache-janitor.yaml]
+configMapGenerator:
+  - name: page-cache-janitor
+    namespace: llm
+    files: [page-cache-janitor.sh=janitor/page-cache-janitor.sh]   # a changed script: bump the DaemonSet's janitor-version
+  - name: video-ltx-models
+    namespace: llm
+    files: [extra_model_paths.yaml=video-ltx/extra_model_paths.yaml]   # a changed file: bump the Deployment's models-version
+generatorOptions:
+  disableNameSuffixHash: true

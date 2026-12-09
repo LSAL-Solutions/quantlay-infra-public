@@ -1,0 +1,25 @@
+# quantlay.world's backend (quantlay backend/README.md): its Postgres, the migrations (the backend image's
+# `quantlay-worker migrate`), PostgREST and Supabase Realtime over it, the workers that fill it and the two services
+# the app calls. Flux applies each overlay as its own Kustomization (quantlay-backend-lab, quantlay-backend-prod), so
+# a backend that isn't ready never holds up the cells. CI proposes the image's digest (quantlay ci/promote.py).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - database.yaml
+  - migrate.yaml
+  - backfill.yaml
+  - rest.yaml
+  - realtime.yaml
+  - workers.yaml
+  - services.yaml
+  - secrets.yaml
+  - networkpolicies.yaml
+configMapGenerator:
+  # Public: the key the app's anon key is signed with (ES256), the same as the reports datastore's (its private half
+  # was never kept). PostgREST and Realtime check a request's Bearer against it.
+  - name: quantlay-backend-jwks
+    files: [jwks.json]
+labels:
+  - pairs: { app.kubernetes.io/part-of: quantlay }
+images:
+  - name: registry.local:5000/quantlay/backend

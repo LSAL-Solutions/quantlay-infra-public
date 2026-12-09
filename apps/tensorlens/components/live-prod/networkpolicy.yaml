@@ -1,0 +1,16 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: tensorlens-live-publication-prod, namespace: ml}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tensorlens-engine-ml
+      app.kubernetes.io/component: tensorlens-engine
+      quantlay.world/component: tensorlens-db-publisher
+      quantlay.world/env: prod
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: quantlay}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: quantlay-backend-db}}
+      ports: [{protocol: TCP, port: 5432}]

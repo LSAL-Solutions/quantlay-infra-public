@@ -1,0 +1,11 @@
+# Shared services the whole estate consumes: the secrets manager (OpenBao, Vault's open-licence
+# fork: KV v2, path policies per object, identity groups, Kubernetes auth per namespace, audit) and
+# the External Secrets Operator that projects its secrets into namespaces as ordinary Secrets.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shared-services
+  labels:
+    config.linkerd.io/admission-webhooks: disabled
+    quantlay.world/tier: shared
+    quantlay.world/env: shared

@@ -1,0 +1,44 @@
+# What this namespace reads from OpenBao (platform/shared-services): a ServiceAccount secrets-reader and a
+# SecretStore that logs in as it (Kubernetes auth role agent-harness, policy agent-harness-read: two platform/ops
+# objects by exact path, nothing else in that tree), and the ExternalSecrets that project them, as every consuming
+# namespace does (platform/shared-services/README.md). The agent server's other keys are Secrets made by hand
+# (postgres-credentials, web-credentials) or generated here (14-agent-keys.yaml, agent-server-token).
+#
+#   cloudflare-token   CLOUDFLARE_API_TOKEN for the agent server, which sends it to Cloudflare's hosted MCP server
+#                      (the cloudflare record in HARNESS_MCP). From kv/platform/ops/cloudflare-token, the ops
+#                      service's Cloudflare token (its cloudflare-token Secret in quantlay-ops) written to OpenBao.
+#   github-mcp-app     the ARC GitHub App for github-mcp (43-mcp-github.yaml), from kv/platform/ops/arc-github-app.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: secrets-reader
+  namespace: agent-harness
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao
+  namespace: agent-harness
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: agent-harness
+          serviceAccountRef: {name: secrets-reader}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: cloudflare-token
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  target: {name: cloudflare-token, creationPolicy: Owner}
+  data:
+    - {secretKey: CLOUDFLARE_API_TOKEN, remoteRef: {key: platform/ops/cloudflare-token, property: CLOUDFLARE_API_TOKEN}}

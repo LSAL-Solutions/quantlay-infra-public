@@ -1,0 +1,50 @@
+# kubernetes-sigs/agent-sandbox v1.0.5: the controller with its extensions (Sandbox, SandboxClaim, SandboxTemplate,
+# SandboxWarmPool), from the release's all-in-one asset, vendored unchanged (README.md). The controller image is
+# mirrored into registry.local (IMAGES.md). The harness's template and warm pool live with the harness, in
+# platform/agent-harness/05-agent-sandbox.yaml.
+#
+# The controller runs in the agent-harness namespace, beside the harness it serves (owner 2026-10-08), not in the
+# release's own agent-sandbox-system: the release's Namespace is dropped, its namespaced objects move, and the two
+# ClusterRoleBindings name the moved ServiceAccount. The harness's namespace enforces the restricted Pod Security
+# profile and a quota, so the controller gets a security context, limits and probes the release leaves out (it runs
+# as 65532 from a distroless image, and uses about 20 MiB).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-harness
+resources:
+  - upstream/sandbox-with-extensions-v1.0.5.yaml
+images:
+  - name: registry.k8s.io/agent-sandbox/agent-sandbox-controller
+    newName: registry.local:5000/agent-sandbox/agent-sandbox-controller
+    digest: sha256:28a9cbdbfd6ac0a4e5c7e9261ace1aa30ee2da681cb640dccdfed98e8dd9d98b  # v1.0.5 index (amd64, arm64), mirrored 2026-10-08 (IMAGES.md)
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: agent-sandbox-system
+  - target: {kind: ClusterRoleBinding, name: agent-sandbox-controller}
+    patch: |-
+      - {op: replace, path: /subjects/0/namespace, value: agent-harness}
+  - target: {kind: ClusterRoleBinding, name: agent-sandbox-controller-extensions}
+    patch: |-
+      - {op: replace, path: /subjects/0/namespace, value: agent-harness}
+  - target: {kind: Deployment, name: agent-sandbox-controller}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: agent-sandbox-controller
+      spec:
+        template:
+          metadata:
+            labels: {app.kubernetes.io/name: agent-sandbox-controller, app.kubernetes.io/part-of: agent-harness}
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+            containers:
+              - name: agent-sandbox-controller
+                resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+                securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+                readinessProbe: {httpGet: {path: /readyz, port: healthz}, periodSeconds: 10}
+                livenessProbe: {httpGet: {path: /healthz, port: healthz}, initialDelaySeconds: 15, periodSeconds: 20}

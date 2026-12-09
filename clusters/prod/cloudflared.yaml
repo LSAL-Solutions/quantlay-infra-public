@@ -1,0 +1,86 @@
+# The prod edge: cloudflared connectors for the Cloudflare tunnel `quantlay-prod` (id 2dc6f03f…, created
+# 2026-10-02 with the ops token; config in Cloudflare: quantlay.world and www.quantlay.world →
+# http://quantlay-web.quantlay.svc.cluster.local:80, everything else 404). Standalone pods, not the web
+# cells' sidecars: the sidecars keep serving the shared `boobahgpt` tunnel (estate.quantlay.world and the
+# boobahgpt apps) until those get connectors of their own. Token in OpenBao at kv/quantlay/prod/cloudflared
+# (TUNNEL_TOKEN), projected as Secret cloudflared-edge-token/token (the sidecars' cloudflared-token is untouched).
+# The DNS CNAME for quantlay.world picks the tunnel; it moves only after these connectors are healthy.
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-edge-token, namespace: quantlay }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-edge-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: quantlay/prod/cloudflared, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared-edge
+  namespace: quantlay
+  labels: { app.kubernetes.io/name: cloudflared-edge, app.kubernetes.io/part-of: quantlay }
+  annotations: { quantlay.world/manifest: clusters/prod/cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared-edge }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared-edge, app.kubernetes.io/part-of: quantlay }
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:                                 # one connector per node (spark1 + spark3)
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared-edge }
+      containers:
+        - name: cloudflared-edge
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-edge-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+# the connectors talk to Cloudflare's edge (QUIC 7844, HTTPS 443) and to the prod web cells; nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared, namespace: quantlay }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared-edge } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:                                              # metrics (:2000) for the console and Prometheus; quantlay has no namespace-wide rule
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+      ports: [{ protocol: TCP, port: 2000 }]
+  egress:
+    - to:                                                # cluster DNS: the quantlay namespace has no namespace-wide DNS rule (the lab one does)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-web } } }]
+      ports: [{ protocol: TCP, port: 8080 }, { protocol: TCP, port: 80 }]   # the Service's port 80 lands on nginx :8080 in the cell
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]

@@ -1,0 +1,108 @@
+# Supabase Realtime: the app's push. Every write the backend's workers make ends with a hint on its game's, week's or
+# the news topic (game:<id>, week:<season>_<ww>, news; reports:<id> for a report), sent from inside its transaction by
+# realtime.send; Realtime reads those messages from the WAL and hands them to the sockets that joined the topic. The
+# web cell's nginx serves it at /realtime/v1/ (a WebSocket), naming the tenant in the Host header (quantlay.realtime).
+#
+# One replica (two would each seed the tenant over the other's), Recreate. It runs as nobody on a read-only root: the
+# init container runs Realtime's own migrations and the self-host seed (the tenant, its migrations in the realtime
+# schema and the message partitions), and the server starts directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantlay-backend-realtime
+  labels: { app.kubernetes.io/name: quantlay-backend-realtime, app.kubernetes.io/component: backend }
+spec:
+  selector: { app.kubernetes.io/name: quantlay-backend-realtime }
+  ports: [{ name: http, port: 4000, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-realtime
+  labels: { app.kubernetes.io/name: quantlay-backend-realtime, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/realtime.yaml, quantlay.world/health: /healthcheck }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-realtime } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-realtime, app.kubernetes.io/component: backend }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: setup
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03   # IMAGES.md
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              /app/bin/migrate
+              /app/bin/realtime eval 'Realtime.Release.seeds(Realtime.Repo)'
+          envFrom: [{ configMapRef: { name: quantlay-backend-realtime } }]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: SUPABASE_ADMIN_PASSWORD } }
+            - name: DB_ENC_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_DB_ENC_KEY } }
+            - name: API_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_API_JWT_SECRET } }
+            - name: SECRET_KEY_BASE
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_SECRET_KEY_BASE } }
+            - name: METRICS_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_METRICS_JWT_SECRET } }
+            - name: API_JWT_JWKS
+              valueFrom: { configMapKeyRef: { name: quantlay-backend-jwks, key: jwks.json } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      containers:
+        - name: realtime
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03
+          command: [/usr/bin/tini, -s, -g, --, /app/bin/server]
+          envFrom: [{ configMapRef: { name: quantlay-backend-realtime } }]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: SUPABASE_ADMIN_PASSWORD } }
+            - name: DB_ENC_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_DB_ENC_KEY } }
+            - name: API_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_API_JWT_SECRET } }
+            - name: SECRET_KEY_BASE
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_SECRET_KEY_BASE } }
+            - name: METRICS_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: REALTIME_METRICS_JWT_SECRET } }
+            - name: API_JWT_JWKS
+              valueFrom: { configMapKeyRef: { name: quantlay-backend-jwks, key: jwks.json } }
+          ports: [{ name: http, containerPort: 4000 }]
+          startupProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 5, failureThreshold: 36 }
+          readinessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 20, failureThreshold: 3 }
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quantlay-backend-realtime
+  labels: { app.kubernetes.io/name: quantlay-backend-realtime, app.kubernetes.io/component: backend }
+data:
+  PORT: "4000"
+  APP_NAME: realtime
+  DB_HOST: quantlay-backend-db
+  DB_PORT: "5432"
+  DB_USER: supabase_admin
+  DB_NAME: quantlay
+  DB_AFTER_CONNECT_QUERY: SET search_path TO _realtime
+  SELF_HOST_TENANT_NAME: quantlay          # nginx's Host header names it: quantlay.realtime
+  RUN_JANITOR: "true"                      # the messages' daily partitions
+  ERL_AFLAGS: -proto_dist inet_tcp
+  DNS_NODES: "''"                          # one node, no cluster
+  RELEASE_TMP: /tmp                        # the release's scratch, off the read-only root
+  TENANT_MAX_CONCURRENT_USERS: "200"       # the overlay's: sockets the tenant takes at once
+  LOG_LEVEL: warning

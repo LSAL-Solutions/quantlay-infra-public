@@ -1,0 +1,159 @@
+# Arm A: Nemotron-3-Nano-Omni-30B-A3B-Reasoning (NVFP4) on vLLM v0.31.0, the multimodal arm (image and video
+# inputs). Flags follow deploy/vllm_omni_spark1.sh (model card: nemotron_v3 reasoning parser, qwen3_coder
+# tool parser, fp8 KV); the GPU budget is the co-hosting ruling (0.30 omni + 0.25 lightning).
+# The same stock image as Lightning, Qwen and the embedder (owner 2026-10-08: "update omni to the same version as
+# the rest so we keep it consistent"). It no longer runs the agent harness's worker (the typed head and the retained
+# fork scheduler, which needed v0.28.0): the harness reads typed answers from any arm's logprobs
+# (agent-harness typed/logprobs.py). Omni's own flags are unchanged.
+# GPU access: RuntimeClass nvidia (containerd → nvidia-container-runtime) + NVIDIA_VISIBLE_DEVICES;
+# there is no device plugin on this cluster, so no nvidia.com/gpu resource. Memory: unified (GB10),
+# the limit bounds the pod's charged memory well above the engine's budget; requests reserve it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-omni
+  namespace: llm
+  annotations:
+    quantlay.world/manifest: platform/llm/30-vllm-omni.yaml   # where the console's scale/rollback PRs edit this object
+  labels: { app.kubernetes.io/name: vllm-omni, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: omni }
+spec:
+  # off (owner 2026-11-24): its room on the node runs Super B (33-vllm-super-b.yaml); set 1 to bring it back
+  replicas: 0
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: vllm-omni }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vllm-omni, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: omni }
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector: { kubernetes.io/hostname: spark1 }
+      terminationGracePeriodSeconds: 90
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      initContainers:
+        # Flush the page cache before the engine starts, as Super does (32-vllm-super.yaml has the why). Owner
+        # 2026-10-06: "add a cache flush on all deployment for vllm before the model loads". The janitor's own
+        # script and image (40-page-cache-janitor.yaml), once, forced; privileged for this one step only.
+        - name: flush-page-cache
+          image: docker.io/library/busybox@sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c  # 1.37.0 arm64, as the janitor
+          command: [sh, /janitor/page-cache-janitor.sh]
+          env:
+            - name: NODE
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - { name: ONCE, value: "1" }
+            - { name: FREE_MIN_GIB, value: "1000" }   # always drop, once
+          securityContext:
+            privileged: true
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 16Mi }
+          volumeMounts:
+            - { name: janitor, mountPath: /janitor, readOnly: true }
+      containers:
+        - name: vllm
+          image: registry.local:5000/vllm/vllm-openai@sha256:3f7dd5b777d34d1724456ce71f87385dca288c3bb23029ab27dee358f5d2b971  # v0.31.0
+          args:
+            # The model by snapshot path, never by hub tag: the tag resolves through refs/main to whatever
+            # snapshot was fetched last (here a partial one holding only config.json, which crash-looped the
+            # pod on 2026-10-01 22:0xZ); the path names the complete, immutable snapshot like an image digest.
+            - /hf/hub/models--nvidia--Nemotron-3-Nano-Omni-30B-A3B-Reasoning-NVFP4/snapshots/dc5f0b0bfddf8b6e0f5891475be9af05b80126fe
+            - --served-model-name=nemotron-3-nano-omni
+            - --host=0.0.0.0
+            - --port=8600
+            - --gpu-memory-utilization=0.30
+            # On unified memory the fraction floats with free memory (one start computed a negative KV
+            # budget, the next handed the whole fraction to KV). A fixed KV budget makes the footprint
+            # deterministic: weights + 12 GiB KV + activations. 12 GiB, not 10, so all eight sequences
+            # (--max-num-seqs) can hold a request at the full window below: 10 GiB held about 1.8M tokens,
+            # seven of them. Spark1 is shared with Lightning and the embedder; the 2 GiB comes out of its free
+            # memory (91 of 122 GB in use, owner 2026-10-09), and their budgets are unchanged.
+            - --kv-cache-memory-bytes=12884901888
+            # 262,144 tokens, the model's own window (256K; owner 2026-10-09: "increase the token limit we have
+            # room on that spark"). 32,768 was the first launcher's default (quantlay-agent
+            # deploy/vllm_omni_spark1.sh), not a limit of the model, and the harness's marketing seats now list
+            # about 14k tokens of skills before any conversation. A long fresh prompt is read 8,512 tokens at a
+            # time (below), so activations stay bounded. If the KV can't hold one full request, vLLM refuses
+            # to start and logs the length it could serve; at start it logs "Maximum concurrency for 262,144
+            # tokens per request". The harness reads the window from /v1/models (agent-harness
+            # context/fleet.py served()).
+            - --max-model-len=262144
+            - --max-num-seqs=8
+            # Four native hybrid-cache blocks (2,128 tokens each): a step's token budget stays block-aligned, and
+            # is above vLLM's >8,192 for throughput (its tuning guide). At 4,256 several agents' long prompts
+            # prefilled two blocks a step behind every decode, and first tokens took over a minute (2026-10-11).
+            # A typed prefill of up to 4,256 tokens still reads in one step, with room beside it.
+            - --max-num-batched-tokens=8512
+            - --kv-cache-dtype=fp8
+            # No b12x MoE here: Omni's experts are 1,856 wide like Lightning's, which FlashInfer's b12x fused
+            # MoE fails to pad (Lightning's CrashLoop on 0.31.0, 2026-10-06). Auto picks FlashInfer CUTLASS.
+            - --enable-prefix-caching
+            # Prefix-cache hits at 112-token boundaries, not only at the 2,128-token hybrid block (112 divides
+            # 2,128; 64 and 128 do not), so an agent's next tool call re-reads about one turn instead of up to a
+            # block. v0.31 refuses to start if the unit doesn't divide the block, and names the block in its log
+            # ("kv cache group sizes"); "Disabling fine-grained prefix-cache hits" means the setting didn't take.
+            - --prefix-match-unit=112
+            # Return usage.prompt_tokens_details.cached_tokens, which the harness reports per agent.
+            - --enable-prompt-tokens-details
+            # One video per request: the harness's goal teams send video segments to Omni or Qwen by load
+            # (agent-harness adapters/model_pool.py), at most 16 frames each (media_io_kwargs per request).
+            # Six images: Axis Learning copies all of a guide's photos (6 at most) in one call, not one call a photo
+            # (owner 2026-10-13). The harness keeps to the same number (HARNESS_MODEL_FLEET's omni arm).
+            - --limit-mm-per-prompt={"image":6,"video":1,"audio":0}
+            - --reasoning-parser=nemotron_v3
+            - --enable-auto-tool-choice
+            - --tool-call-parser=qwen3_coder
+            - --trust-remote-code
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            - { name: HOME, value: /home/vllm }
+            - { name: HF_HOME, value: /hf }
+            - { name: VLLM_CACHE_ROOT, value: /vllm-cache }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: compute }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: expandable_segments:True }
+            - { name: VLLM_LOGGING_LEVEL, value: INFO }
+          ports:
+            - { name: http, containerPort: 8600 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: { cpu: "4", memory: 36Gi }
+            limits: { memory: 64Gi }
+          volumeMounts:
+            - { name: home, mountPath: /home/vllm }
+            - { name: hf-home, mountPath: /hf }
+            - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+            - { name: vllm-cache, mountPath: /vllm-cache }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: home
+          emptyDir: {}
+        - name: hf-home
+          emptyDir: {}
+        - name: hf-hub
+          hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+        - name: vllm-cache
+          hostPath: { path: /home/leoc619/.cache/vllm-k3s, type: Directory }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 8Gi }
+        - name: janitor
+          configMap: { name: page-cache-janitor }

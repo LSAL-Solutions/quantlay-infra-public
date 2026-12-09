@@ -1,0 +1,70 @@
+# lab = namespace axis-learning-lab, https://lab.axis-learning.app (its tunnel, platform/axis-learning/60-cloudflared.yaml), Flux
+# Kustomization axis-web-lab: its own database (axis-db), Realtime, bucket and Auth0 settings, so nothing in lab
+# touches prod. The axis-study workflow rewrites the digest below on every merge to development; until the
+# first one it runs prod's build.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: axis-learning-lab
+resources: [../../base, harness-service.yaml]
+images:
+  - name: registry.local:5000/home/axis-study
+    digest: sha256:b3ad01a15ce4af56eb3d28c6119f480569572e667cea8adba7f4bd38bf359e4f  # tree d74ca90d8f65b4a22c66794cbfb1bd3bba18fb3c
+patches:
+  - target: { kind: Deployment, name: axis-web }
+    patch: |
+      # Lab runs the Python server (2026-10-12), which keeps nothing on disk: no data volume, so no node pin, and
+      # never spark3 (owner 2026-10-11). Prod keeps the base's volume and pin until it runs the same image.
+      - op: remove
+        path: /spec/template/spec/nodeSelector
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      - op: remove
+        path: /spec/template/spec/containers/0/volumeMounts
+      - op: remove
+        path: /spec/template/spec/volumes
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_PUBLIC_URL, value: "https://lab.axis-learning.app" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_LIVE_URL, value: "wss://lab.axis-learning.app/socket" }   # Supabase Realtime through the tunnel
+      # The landing page (axis-study site/, in the same image): the study server gives it, and the demo, to this host
+      # instead of the app; AXIS_PUBLIC_URL above is where its "Sign in" goes. Until the image that has the landing
+      # page runs, and until the host is routed (platform/axis-learning/README.md, Public edge), nothing changes.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: AXIS_SITE_HOSTS, value: "lab-site.axis-learning.app" }
+  # The study helper, guides from photos and answer checks run on the agent harness's agents (agent-protocol, the agent
+  # server), as they ran on its old gateway (agent-service:2025) before the harness's redesign: Axis's own team,
+  # axis-omni (Omni) writes guides from photos and answers in the study helper, axis-lightning (Lightning) checks
+  # answers (axis-study docs/MODELS.md). Each run names its household as the visitor, and the team reads that
+  # household through this server's harness port (8081, the axis-harness-reads Service, never the tunnel), which only
+  # the harness's key opens: AXIS_HARNESS_KEY_SHA256 is that key's SHA-256 (the key: kv/platform/ops/agent-keys/
+  # axis-harness, the agent server's HARNESS_AXIS_KEY). The key is Axis's own, the axis-web-harness Secret (kv/axis/lab/harness), which the
+  # agent server knows (platform/agent-harness/12-agent-server.yaml). Runs are traced to LangSmith for evaluation;
+  # tracing goes off before production (owner 2026-10-12).
+  - target: { kind: Deployment, name: axis-web }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: axis-web }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: axis-web
+                env:
+                  - { name: AXIS_LLM_URL, value: "http://agent-server.harness.internal:2026" }
+                  - { name: AXIS_LLM_AGENT, value: axis-omni }
+                  - name: AXIS_LLM_KEY
+                    valueFrom: { secretKeyRef: { name: axis-web-harness, key: HARNESS_GATEWAY_KEY } }
+                  - { name: AXIS_CHECK_URL, value: "http://agent-server.harness.internal:2026" }
+                  - { name: AXIS_CHECK_AGENT, value: axis-lightning }
+                  - { name: AXIS_HARNESS_KEY_SHA256, value: "0e7b96922db63ba2d67f121ecc9c084f2f9d9a3e1f2020e260e7313755cc367d" }
+                ports:
+                  - { name: harness, containerPort: 8081, protocol: TCP }

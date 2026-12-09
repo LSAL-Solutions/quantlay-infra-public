@@ -1,0 +1,73 @@
+# Only the hypervolume engine's labelled publish runs (hypervolume-db-publisher) may reach their env's backend database,
+# and only it: the inbox as hypervolume_engine (quantmodel src/engines/inbox.py). Engines' other runs get no writer path.
+# They also read their env's backend REST, anonymously: the week run's roster signals from api.game_markets (the books'
+# quarterback markets name the starter; quantmodel src/__v1/hypervolume/market_signals.py).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: hypervolume-backend-publisher-lab, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: hypervolume-db-publisher
+      quantlay.world/env: lab
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+      ports: [{ protocol: TCP, port: 3000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: hypervolume-backend-publisher-prod, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: hypervolume-db-publisher
+      quantlay.world/env: prod
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+      ports: [{ protocol: TCP, port: 3000 }]
+---
+# The code locations' sensors read their env's backend REST (forecasts_before_kickoff: api.games kickoffs), anonymous
+# reads through PostgREST only; no database path.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: code-location-backend-rest-lab, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: code-location
+      quantlay.world/env: lab
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+      ports: [{ protocol: TCP, port: 3000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: code-location-backend-rest-prod, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: code-location
+      quantlay.world/env: prod
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+      ports: [{ protocol: TCP, port: 3000 }]

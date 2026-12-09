@@ -1,0 +1,81 @@
+[
+  {
+    "path": "index.html",
+    "bytes": 36810,
+    "sha256": "c99b84582626ff576b42114e6224210d3e2a3faef24dd9cfbce3c23bf08cfa43",
+    "matches": false,
+    "content_matches_after_cloudflare_injection_removed": true
+  },
+  {
+    "path": "release.json",
+    "bytes": 227,
+    "sha256": "3c96af6e7709f889e6b60f7213721d87eddfea5a5bf560365d4eb6828af1a9c1",
+    "matches": true
+  },
+  {
+    "path": "version.json",
+    "bytes": 99,
+    "sha256": "458bd5114965ad280500f38022d5b91fa52a08ae2bb51986849751f0a60eeee8",
+    "matches": true
+  },
+  {
+    "path": "main.dart.js",
+    "bytes": 5379987,
+    "sha256": "6c6d359ac8b0f4e7289e93c70e8a100e838e611c86aa302dc827c4348476956e",
+    "matches": true
+  },
+  {
+    "path": "flutter_bootstrap.js",
+    "bytes": 13131,
+    "sha256": "308bd975923cf6e028c0bcb6ff6edaea6a96b067d928743ef2234167d3f67f0d",
+    "matches": true
+  },
+  {
+    "path": "explorer/renderer.js",
+    "bytes": 513108,
+    "sha256": "7f2cab4af010974354f495abae0ec32c9509780cf8f1d79956d2b4053006fe66",
+    "matches": true
+  },
+  {
+    "path": "explorer/forecast_worker.js",
+    "bytes": 142456,
+    "sha256": "525c7e3100181fd64e71733f7b124d9ec080f332a84fa346e92710fc4c51d722",
+    "matches": true
+  },
+  {
+    "path": "assets/assets/brand/quantlay-wordmark.svg",
+    "bytes": 14219,
+    "sha256": "e9da5916cea256f324453dfd153154e48c84f774cbc35db1acdf8f53d63d7afe",
+    "matches": true
+  },
+  {
+    "path": "assets/assets/brand/quantlay-wordmark-field.svg",
+    "bytes": 27635,
+    "sha256": "dedd00c38435592e000540719420ec1f16a2fb45467728dafcb9606ebdc9a502",
+    "matches": true
+  },
+  {
+    "path": "current_week/binding.json",
+    "attempt": 0,
+    "matches": true,
+    "cache_control": "no-cache"
+  },
+  {
+    "path": "current_week/binding.json",
+    "attempt": 1,
+    "matches": true,
+    "cache_control": "no-cache"
+  },
+  {
+    "path": "current_week/binding.json",
+    "attempt": 2,
+    "matches": true,
+    "cache_control": "no-cache"
+  },
+  {
+    "path": "current_week/v1/856ff6d436f465b3969f81ba15810ae5d4b777e4093554c004b13c30b6ab13a2.json",
+    "matches": true,
+    "cache_control": "public, max-age=31536000, immutable",
+    "immutable": true
+  }
+]

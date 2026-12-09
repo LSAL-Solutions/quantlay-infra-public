@@ -1,0 +1,124 @@
+# Video generation: LTX-2.5 (Lightricks, 22B, video with synchronized audio, several shots in one pass) in ComfyUI, on
+# spark1 beside Omni and the embedder (owner 2026-11-04: realistic, live-action footage). ComfyUI is the engine and the
+# UI: its LTX-2.5 templates (text, image, first and last frame to video) and its HTTP API (POST /prompt, GET
+# /history/<id>, GET /view) at video-ltx.llm.internal:8188 (Service in 20-services.yaml). The image is
+# images/comfyui (ComfyUI v0.43.0, torch 2.14.1 CUDA 13.0); the weights are snapshots in spark1's Hugging Face cache
+# (video-ltx/extra_model_paths.yaml says which and how they were fetched).
+#
+# Memory: it holds no model between renders. --cache-none keeps no node outputs and --disable-smart-memory unloads every
+# model when a prompt ends (and lets one go before the next loads), so the transformer (int8 21.5 GB or NVFP4 18.7 GB),
+# the Gemma 4 text encoder (15.4 GB) and the VAEs are read from the cache at each render and released when it ends; idle
+# it is the Python process. Clients may also POST /free {"unload_models": true} after a render. A render's peak lives in driver pages the cgroup does not see (README:
+# Traps), so the request reserves it on the node: 40 Gi, beside Omni's 36 and the embedder's 4. spark1 had about
+# 57 GB available before it (2026-11-04). It is llm-yields: it never preempts anything and is the first to go if a pod
+# needs spark1.
+#
+# GPU: RuntimeClass nvidia, as the arms. One GB10 is shared with Omni: Omni answers slower while a render runs.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: video-ltx-data
+  namespace: llm
+  labels: { app.kubernetes.io/name: video-ltx, app.kubernetes.io/part-of: quantlay-models }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests: { storage: 50Gi }   # renders (output/), uploads (input/), saved workflows (user/), the CUDA kernel cache
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: video-ltx
+  namespace: llm
+  annotations:
+    quantlay.world/manifest: platform/llm/35-video-ltx.yaml
+  labels: { app.kubernetes.io/name: video-ltx, app.kubernetes.io/part-of: quantlay-models }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: video-ltx }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: video-ltx, app.kubernetes.io/part-of: quantlay-models }
+      annotations:
+        video-ltx/models-version: "1"   # bump when video-ltx/extra_model_paths.yaml changes (the ConfigMap has no hash suffix)
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector: { kubernetes.io/hostname: spark1 }
+      priorityClassName: llm-yields
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: comfyui
+          image: registry.local:5000/comfyui@sha256:28e968e72f00f95969b7039a47331d556139ff1d13c71e4b5d7e4c133dccd164   # images/comfyui, built at e2f39f2 (gcc for Triton)
+          args:
+            - --listen=0.0.0.0
+            - --port=8188
+            - --base-directory=/data                  # input/, output/, user/ (settings, saved workflows, its database) on the volume
+            - --temp-directory=/tmp/comfyui
+            - --extra-model-paths-config=/etc/comfyui/extra_model_paths.yaml
+            - --cache-none                            # no node outputs kept between renders (above)
+            - --disable-smart-memory                  # every model unloaded when a render ends (above)
+            - --disable-all-custom-nodes
+            - --offline                               # the page's Content-Security-Policy keeps the browser off the internet; no paid API nodes
+            - --disable-product-tips
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            - { name: HOME, value: /home/comfy }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: compute }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: expandable_segments:True }
+            - { name: CUDA_CACHE_PATH, value: /data/.nv/ComputeCache }   # JIT kernels survive a restart
+            - { name: CUDA_CACHE_MAXSIZE, value: "4294967296" }
+            - { name: TRITON_CACHE_DIR, value: /data/.triton }             # the int8 kernels Triton compiles survive a restart too
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+          ports:
+            - { name: http, containerPort: 8188 }
+          startupProbe:
+            httpGet: { path: /system_stats, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /system_stats, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          livenessProbe:
+            httpGet: { path: /system_stats, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 10   # a render keeps the process busy; five minutes of silence before a restart
+          resources:
+            requests: { cpu: "2", memory: 40Gi }
+            limits: { memory: 64Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: hf-hub, mountPath: /hf/hub, readOnly: true }
+            - { name: models, mountPath: /etc/comfyui, readOnly: true }
+            - { name: home, mountPath: /home/comfy }
+            - { name: tmp, mountPath: /tmp/comfyui }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: video-ltx-data }
+        - name: hf-hub
+          hostPath: { path: /home/leoc619/.cache/huggingface/hub, type: Directory }
+        - name: models
+          configMap: { name: video-ltx-models }
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir: { sizeLimit: 20Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }

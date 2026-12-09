@@ -1,0 +1,32 @@
+# Repository-scoped scale set 'quantlay' for https://github.com/LSAL-Solutions/quantlay.
+# Site builds use the dedicated TensorLens builder and run on Spark1/Spark2 only.
+#   helm upgrade --install quantlay oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+#     --version 0.14.1 -n arc-runners -f platform/arc/runner-quantlay.values.yaml
+githubConfigUrl: https://github.com/LSAL-Solutions/quantlay
+githubConfigSecret: arc-github-app-lsal
+runnerScaleSetName: quantlay
+minRunners: 0
+maxRunners: 2
+# no containerMode (no dind, no kubernetes mode): builds go to the dedicated builder
+template:
+  spec:
+    hostAliases:                                   # registry.local for buildctl pushes and image references
+      - ip: 10.43.242.230
+        hostnames: [registry.local]
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+    containers:
+      - name: runner
+        image: registry.local:5000/ci/quantlay-runner@sha256:4657850a464a94fbfc45614f71759fe7931c9567fa3509b60495155989e1b715   # 2026-10-02, built on buildkitd from quantlay ci/runner (development)
+        command: ["/home/runner/run.sh"]
+        env:
+          - { name: BUILDKIT_HOST, value: tcp://tensorlens-buildkit.arc-runners.svc.cluster.local:1234 }
+        envFrom:
+          - secretRef: { name: quantlay-ci-app }      # QUANTLAY_CI_APP_ID / QUANTLAY_CI_APP_KEY
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { memory: 8Gi }

@@ -1,0 +1,69 @@
+# Prod's values, merged by name over the base's.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: quantlay-backend-migrate }
+spec:
+  template:
+    spec:
+      containers:
+        - name: migrate
+          env: [{ name: QUANTLAY_ENVIRONMENT, value: prod }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-live }
+spec:
+  template:
+    spec:
+      containers:
+        - name: live
+          env: [{ name: QUANTLAY_ENV, value: prod }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-odds }
+spec:
+  template:
+    spec:
+      containers:
+        - name: odds
+          env: [{ name: ODDS_FEED_CONSUMER, value: prod-odds }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-research }
+spec:
+  template:
+    spec:
+      containers:
+        - name: research
+          env:
+            - { name: RESEARCH_DATA_URL, value: "http://quantlay-backend-rest.quantlay.svc.cluster.local:3000" }
+            - { name: RESEARCH_DATA_PUBLIC_URL, value: "https://quantlay.world/backend/rest/v1" }
+            - { name: RESEARCH_REPORTS_URL, value: "http://quantlay-backend-rest.quantlay.svc.cluster.local:3000" }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-accounts }
+spec:
+  template:
+    spec:
+      containers:
+        - name: accounts
+          env: [{ name: QUANTLAY_ORIGINS, value: "https://quantlay.world" }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-tickets }
+spec:
+  template:
+    spec:
+      containers:
+        - name: tickets
+          env: [{ name: QUANTLAY_ORIGINS, value: "https://quantlay.world" }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: quantlay-backend-rest }
+spec:
+  replicas: 2

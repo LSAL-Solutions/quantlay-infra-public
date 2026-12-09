@@ -1,0 +1,24 @@
+# What Flux's `platform` Kustomization applies: the components already running from these exact
+# manifests. Left out on purpose: nmstate (applies after the DAC is cabled: owner), kube-system
+# (owner-protected scope), linkerd (CLI install, docs only), flux (manages itself from platform/flux),
+# and every Helm release (openbao, external-secrets, nats, arc, linkerd): helm until HelmReleases land.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - llm
+  - shared-services
+  - quantlay-ops
+  - estate-visitor
+  - nats
+  - buildkit
+  - arc
+  - ml
+  - datalake
+  - axis-learning
+  - personal
+  - nemo-gym
+  - longhorn        # pooled NVMe storage: the `longhorn` StorageClass (platform/longhorn/README.md)
+  - agent-sandbox   # the sandbox controller the harness claims sandboxes from (platform/agent-sandbox/README.md)
+  - agent-harness   # images promoted by the agent-harness CI (platform/agent-harness/kustomization.yaml)
+  - gateway         # Gateway API CRDs, agentgateway and the *.platform.internal Gateway (platform/gateway/README.md)
+  - langfuse        # self-hosted Langfuse for the harness's evals: web, worker, Postgres, ClickHouse, Valkey (platform/langfuse/README.md)

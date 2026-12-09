@@ -1,0 +1,66 @@
+# estate-operator: same image as the ops service, a different entrypoint and identity. Reachable
+# only from the ops pod (NetworkPolicy); verifies the approver's Access JWT itself.
+apiVersion: v1
+kind: Service
+metadata:
+  name: estate-operator
+  namespace: quantlay-ops
+  labels: { app.kubernetes.io/name: estate-operator, app.kubernetes.io/part-of: quantlay-ops }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.12
+  selector: { app.kubernetes.io/name: estate-operator }
+  ports:
+    - { name: http, port: 8720, targetPort: 8720 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: estate-operator
+  namespace: quantlay-ops
+  labels: { app.kubernetes.io/name: estate-operator, app.kubernetes.io/part-of: quantlay-ops, quantlay.world/tier: ops }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: estate-operator }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: estate-operator, app.kubernetes.io/part-of: quantlay-ops }
+    spec:
+      serviceAccountName: estate-operator
+      nodeSelector: { kubernetes.io/hostname: spark3 }
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: operator
+          image: registry.local:5000/quantlay/ops   # digest: kustomization.yaml images (CI promotes it)
+          command: ["python", "-m", "quantlay_agent.ops.operator"]
+          env:
+            - { name: PORT, value: "8720" }
+            - { name: OPERATOR_ALLOW, value: "quantlay:deployment,statefulset,daemonset;quantlay-lab:deployment,statefulset,daemonset;llm:deployment" }
+          envFrom:
+            - secretRef: { name: estate-console-access }
+          ports:
+            - { name: http, containerPort: 8720 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: estate-operator-from-ops
+  namespace: quantlay-ops
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: estate-operator }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: ops }
+      ports:
+        - { protocol: TCP, port: 8720 }

@@ -1,0 +1,11 @@
+# The ops store: asks, the append-only audit and the estate history (SQLite, WAL).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: quantlay-ops-state
+  namespace: quantlay-ops
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: { storage: 2Gi }

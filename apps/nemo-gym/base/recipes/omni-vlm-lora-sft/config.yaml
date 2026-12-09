@@ -1,0 +1,47 @@
+# NeMo RL's sft_vlm_3B.yaml (VLM SFT over sft.yaml), overridden for Omni on one GB10 with LoRA. NVIDIA's own Omni
+# recipes need a node of eight GPUs (expert parallel 8); this is the one-GPU form. The dataset is NeMo RL's public
+# image set (clevr-cogent, inherited) as a stand-in until the slip photos are in the lake (ticket-photo reading:
+# data.train then names them through the openai-format dataset). run.sh sets the checkpoint and log directories
+# and the stop deadline.
+#
+# Megatron, not DTensor, for the reason in lightning-lora-sft/config.yaml: DTensor holds the base in float32
+# (about 130 GB); Megatron holds it in bf16 (about 66 GB). The LoRA reaches the language model only, as in
+# AutoModel's Omni LoRA recipe (examples/vlm_finetune/nemotron_omni/nemotron_omni_cord_v2_peft.yaml): not the
+# vision or sound towers, their projectors, or the output head (the names below are the Megatron model's).
+defaults: /opt/nemo-rl/examples/configs/sft_vlm_3B.yaml
+sft:
+  max_num_epochs: 1
+  max_num_steps: 400
+  val_period: 50
+  val_batches: 8
+  val_global_batch_size: 8
+  val_micro_batch_size: 1
+checkpointing:
+  enabled: true
+  save_period: 25
+  keep_top_k: 3
+policy:
+  model_name: /work/base/omni-30b-a3b-bf16
+  train_global_batch_size: 8
+  train_micro_batch_size: 1
+  max_total_sequence_length: 4096
+  precision: bfloat16
+  dtensor_cfg:
+    enabled: false
+  megatron_cfg:
+    enabled: true
+    bias_activation_fusion: false
+    activation_checkpointing: true
+    peft:
+      enabled: true
+      dim: 64
+      alpha: 128
+      # Megatron-Bridge's names (llava_model.{vision_model,vision_projection,sound_model,sound_projection}, the head
+      # language_model.output_layer); out_proj as in NVIDIA's NemotronH LoRA recipes (its Mamba mixer gives it no gradient)
+      exclude_modules: ['*vision*', '*sound*', '*output_layer*', '*out_proj*']
+    optimizer:
+      lr: 1.0e-4
+      min_lr: 1.0e-4
+cluster:
+  gpus_per_node: 1
+  num_nodes: 1

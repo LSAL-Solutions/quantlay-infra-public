@@ -1,0 +1,25 @@
+# Langfuse (owner 2026-12-07: self-hosted, open source, for the agent harness's evals: datasets and experiments,
+# LLM-as-judge and code evaluators on production traces, annotation queues, scores). It runs beside LangSmith, whose
+# cloud plan has lapsed, not in place of it yet. No mesh, like ml and datalake.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: langfuse
+  labels:
+    quantlay.world/env: shared                    # one instance for lab and prod traces alike
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+# The memory budget. These are DGX Sparks: unified memory, and a node that runs out of it resets. Steady limits add up
+# to 8.75 GiB (web 2, worker 2, ClickHouse 3, Postgres 1, Valkey 0.75) and requests to about 2.4 GiB; the rest is the
+# room a rolling web or worker needs (one extra pod). Every container must carry a memory limit to be admitted at all.
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: langfuse-budget, namespace: langfuse }
+spec:
+  hard:
+    pods: "12"
+    requests.memory: 5Gi
+    limits.memory: 12Gi
+    persistentvolumeclaims: "5"
+    requests.storage: 40Gi

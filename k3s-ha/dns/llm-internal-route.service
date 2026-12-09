@@ -1,0 +1,26 @@
+# Host-side resolution of the cluster's private zones (llm.internal, harness.internal, platform.internal,
+# *.svc.cluster.local) for processes that run on a node outside the cluster.
+# A scoped, per-link route: only names under these domains go to CoreDNS (10.43.0.10); every
+# other lookup keeps using the node's normal resolvers, so the earlier CoreDNS→host→CoreDNS loop
+# cannot come back (CoreDNS now forwards to explicit upstreams, too). Routing-only domains make
+# the link a non-default route in systemd-resolved's automatic mode.
+#
+# Install (each node):  sudo cp llm-internal-route.service /etc/systemd/system/ &&
+#   sudo systemctl daemon-reload && sudo systemctl enable --now llm-internal-route.service
+# Verify:  resolvectl query chat.llm.internal   (expect 10.43.1.22)
+# Remove:  sudo systemctl disable --now llm-internal-route.service (routes clear on stop)
+[Unit]
+Description=Route llm.internal, harness.internal, platform.internal and cluster.local lookups to CoreDNS over cni0
+After=k3s.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do ip link show cni0 >/dev/null 2>&1 && exit 0; sleep 5; done; exit 1'
+ExecStart=/usr/bin/resolvectl dns cni0 10.43.0.10
+ExecStart=/usr/bin/resolvectl domain cni0 ~llm.internal ~harness.internal ~platform.internal ~svc.cluster.local ~cluster.local
+ExecStop=/usr/bin/resolvectl revert cni0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,272 @@
+# Supabase Realtime: Axis Learning's live updates (axis-study docs/ACCOUNTS.md, "Live updates"). The server sends each
+# event with realtime.send inside the transaction that made the change; Realtime reads those messages from the WAL
+# (axis-db runs wal_level=logical) and hands them to the apps that joined the household's private channels, after
+# axis.may_hear (a policy the server puts on realtime.messages) says they may. The tunnel sends the site's /socket/
+# here with the Host header axis.realtime: Realtime takes its tenant from the host's first label. A socket's token is
+# the server's live token, checked against the server's public key set (API_JWT_JWKS, from kv/axis/<env>/backend).
+#
+# One replica (two would each seed the tenant over the other's), Recreate, as nobody on a read-only root. Its init
+# containers: db makes what Realtime and the server need on axis-db (the database axis, Realtime's roles, its two
+# schemas; idempotent), then setup runs Realtime's own migrations and the self-host seed (the tenant axis, its
+# migrations in the realtime schema, the messages' partitions), and the server starts directly (the image's run.sh
+# wants sudo). As apps/quantlay-backend/base/realtime.yaml.
+---
+# ---- prod: axis-learning.app ----
+apiVersion: v1
+kind: Service
+metadata:
+  name: axis-realtime
+  namespace: axis-learning
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+spec:
+  selector: { app.kubernetes.io/name: axis-realtime }
+  ports: [{ name: http, port: 4000, targetPort: http }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: axis-realtime
+  namespace: axis-learning
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+data:
+  PORT: "4000"
+  APP_NAME: realtime
+  DB_HOST: axis-db
+  DB_PORT: "5432"
+  DB_USER: supabase_admin
+  DB_NAME: axis
+  DB_AFTER_CONNECT_QUERY: SET search_path TO _realtime
+  SELF_HOST_TENANT_NAME: axis              # the tunnel's Host header names it: axis.realtime
+  RUN_JANITOR: "true"                      # the messages' daily partitions
+  ERL_AFLAGS: -proto_dist inet_tcp
+  DNS_NODES: "''"                          # one node, no cluster
+  RELEASE_TMP: /tmp                        # the release's scratch, off the read-only root
+  TENANT_MAX_CONCURRENT_USERS: "100"       # sockets the tenant takes at once (a family's devices, many times over)
+  LOG_LEVEL: warning
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: axis-realtime
+  namespace: axis-learning
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+  annotations: { quantlay.world/manifest: platform/axis-learning/45-realtime.yaml, quantlay.world/health: /healthcheck }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms: [{ matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }] }]
+      initContainers:
+        - name: db
+          image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+          command: [/bin/bash, -ec]
+          args:
+            - |
+                until pg_isready -q -h axis-db -U axis -d postgres; do sleep 2; done
+                psql -h axis-db -U axis -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'axis'" | grep -q 1 ||
+                  psql -h axis-db -U axis -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE axis ENCODING 'UTF8' TEMPLATE template0"
+                # (a named dollar-quote: Kubernetes turns $$ in args into $)
+                # Realtime's tenant migrations GRANT to `postgres` (a Supabase database has it; axis-db's superuser is axis)
+                psql -h axis-db -U axis -d axis -v ON_ERROR_STOP=1 -v admin_password="$SUPABASE_ADMIN_PASSWORD" <<'SQL'
+                DO $roles$
+                DECLARE r text;
+                BEGIN
+                  FOREACH r IN ARRAY ARRAY['postgres', 'anon', 'authenticated', 'service_role', 'dashboard_user', 'supabase_realtime_admin'] LOOP
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) THEN
+                      EXECUTE format('CREATE ROLE %I NOLOGIN NOINHERIT', r);
+                    END IF;
+                  END LOOP;
+                  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+                    CREATE ROLE supabase_admin LOGIN SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS;
+                  END IF;
+                END
+                $roles$;
+                ALTER ROLE supabase_admin PASSWORD :'admin_password';
+                CREATE SCHEMA IF NOT EXISTS _realtime AUTHORIZATION supabase_admin;
+                CREATE SCHEMA IF NOT EXISTS realtime AUTHORIZATION supabase_admin;
+                SQL
+          env:
+            - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: axis-postgres, key: password } } }
+            - { name: SUPABASE_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+        - name: setup
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              /app/bin/migrate
+              /app/bin/realtime eval 'Realtime.Release.seeds(Realtime.Repo)'
+          envFrom: [{ configMapRef: { name: axis-realtime } }]
+          env:
+            - { name: DB_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+            - { name: DB_ENC_KEY, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_DB_ENC_KEY } } }
+            - { name: API_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_API_JWT_SECRET } } }
+            - { name: SECRET_KEY_BASE, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_SECRET_KEY_BASE } } }
+            - { name: METRICS_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_METRICS_JWT_SECRET } } }
+            - { name: API_JWT_JWKS, valueFrom: { secretKeyRef: { name: axis-realtime, key: API_JWT_JWKS } } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      containers:
+        - name: realtime
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03
+          command: [/usr/bin/tini, -s, -g, --, /app/bin/server]
+          envFrom: [{ configMapRef: { name: axis-realtime } }]
+          env:
+            - { name: DB_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+            - { name: DB_ENC_KEY, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_DB_ENC_KEY } } }
+            - { name: API_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_API_JWT_SECRET } } }
+            - { name: SECRET_KEY_BASE, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_SECRET_KEY_BASE } } }
+            - { name: METRICS_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_METRICS_JWT_SECRET } } }
+            - { name: API_JWT_JWKS, valueFrom: { secretKeyRef: { name: axis-realtime, key: API_JWT_JWKS } } }
+          ports: [{ name: http, containerPort: 4000 }]
+          startupProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 5, failureThreshold: 36 }
+          readinessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 20, failureThreshold: 3 }
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+# ---- lab: lab.axis-learning.app ----
+apiVersion: v1
+kind: Service
+metadata:
+  name: axis-realtime
+  namespace: axis-learning-lab
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+spec:
+  selector: { app.kubernetes.io/name: axis-realtime }
+  ports: [{ name: http, port: 4000, targetPort: http }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: axis-realtime
+  namespace: axis-learning-lab
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+data:
+  PORT: "4000"
+  APP_NAME: realtime
+  DB_HOST: axis-db
+  DB_PORT: "5432"
+  DB_USER: supabase_admin
+  DB_NAME: axis
+  DB_AFTER_CONNECT_QUERY: SET search_path TO _realtime
+  SELF_HOST_TENANT_NAME: axis              # the tunnel's Host header names it: axis.realtime
+  RUN_JANITOR: "true"                      # the messages' daily partitions
+  ERL_AFLAGS: -proto_dist inet_tcp
+  DNS_NODES: "''"                          # one node, no cluster
+  RELEASE_TMP: /tmp                        # the release's scratch, off the read-only root
+  TENANT_MAX_CONCURRENT_USERS: "100"       # sockets the tenant takes at once (a family's devices, many times over)
+  LOG_LEVEL: warning
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: axis-realtime
+  namespace: axis-learning-lab
+  labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+  annotations: { quantlay.world/manifest: platform/axis-learning/45-realtime.yaml, quantlay.world/health: /healthcheck }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: axis-realtime, app.kubernetes.io/part-of: axis-learning }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms: [{ matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }] }]
+      initContainers:
+        - name: db
+          image: registry.local:5000/postgres:17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+          command: [/bin/bash, -ec]
+          args:
+            - |
+                until pg_isready -q -h axis-db -U axis -d postgres; do sleep 2; done
+                psql -h axis-db -U axis -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'axis'" | grep -q 1 ||
+                  psql -h axis-db -U axis -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE axis ENCODING 'UTF8' TEMPLATE template0"
+                # (a named dollar-quote: Kubernetes turns $$ in args into $)
+                # Realtime's tenant migrations GRANT to `postgres` (a Supabase database has it; axis-db's superuser is axis)
+                psql -h axis-db -U axis -d axis -v ON_ERROR_STOP=1 -v admin_password="$SUPABASE_ADMIN_PASSWORD" <<'SQL'
+                DO $roles$
+                DECLARE r text;
+                BEGIN
+                  FOREACH r IN ARRAY ARRAY['postgres', 'anon', 'authenticated', 'service_role', 'dashboard_user', 'supabase_realtime_admin'] LOOP
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) THEN
+                      EXECUTE format('CREATE ROLE %I NOLOGIN NOINHERIT', r);
+                    END IF;
+                  END LOOP;
+                  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+                    CREATE ROLE supabase_admin LOGIN SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS;
+                  END IF;
+                END
+                $roles$;
+                ALTER ROLE supabase_admin PASSWORD :'admin_password';
+                CREATE SCHEMA IF NOT EXISTS _realtime AUTHORIZATION supabase_admin;
+                CREATE SCHEMA IF NOT EXISTS realtime AUTHORIZATION supabase_admin;
+                SQL
+          env:
+            - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: axis-postgres, key: password } } }
+            - { name: SUPABASE_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+        - name: setup
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              /app/bin/migrate
+              /app/bin/realtime eval 'Realtime.Release.seeds(Realtime.Repo)'
+          envFrom: [{ configMapRef: { name: axis-realtime } }]
+          env:
+            - { name: DB_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+            - { name: DB_ENC_KEY, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_DB_ENC_KEY } } }
+            - { name: API_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_API_JWT_SECRET } } }
+            - { name: SECRET_KEY_BASE, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_SECRET_KEY_BASE } } }
+            - { name: METRICS_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_METRICS_JWT_SECRET } } }
+            - { name: API_JWT_JWKS, valueFrom: { secretKeyRef: { name: axis-realtime, key: API_JWT_JWKS } } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      containers:
+        - name: realtime
+          image: registry.local:5000/supabase/realtime:v2.134.10@sha256:cbcc6a7986fc28b6dcffa798b077d5fb9c69cd25500371ab49147a86d7edbb03
+          command: [/usr/bin/tini, -s, -g, --, /app/bin/server]
+          envFrom: [{ configMapRef: { name: axis-realtime } }]
+          env:
+            - { name: DB_PASSWORD, valueFrom: { secretKeyRef: { name: axis-realtime, key: SUPABASE_ADMIN_PASSWORD } } }
+            - { name: DB_ENC_KEY, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_DB_ENC_KEY } } }
+            - { name: API_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_API_JWT_SECRET } } }
+            - { name: SECRET_KEY_BASE, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_SECRET_KEY_BASE } } }
+            - { name: METRICS_JWT_SECRET, valueFrom: { secretKeyRef: { name: axis-realtime, key: REALTIME_METRICS_JWT_SECRET } } }
+            - { name: API_JWT_JWKS, valueFrom: { secretKeyRef: { name: axis-realtime, key: API_JWT_JWKS } } }
+          ports: [{ name: http, containerPort: 4000 }]
+          startupProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 5, failureThreshold: 36 }
+          readinessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthcheck, port: http }, periodSeconds: 20, failureThreshold: 3 }
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }

@@ -1,0 +1,16 @@
+# nemo-gym: RL and fine-tuning (NeMo RL with NeMo Gym, AutoModel, Megatron-Bridge) for the served models
+# (owner 2026-10-05: "a nemo environment for training rl and finetuning", "create under nemo-gym").
+# Runs are batch Jobs on spark3 in a night window (apps/nemo-gym); nothing here serves traffic.
+# enforce is privileged, not baseline: the runs read the HF hub by hostPath (read-only), which baseline
+# forbids (the same reason as axis-learning's hostPorts). No mesh: a Job pod with a sidecar never completes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nemo-gym
+  labels:
+    quantlay.world/env: shared
+    quantlay.world/tier: training
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    linkerd.io/inject: disabled

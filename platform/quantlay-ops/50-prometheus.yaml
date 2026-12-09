@@ -1,0 +1,316 @@
+# Prometheus for the estate: 30 days of cloudflared, CoreDNS, vLLM, kubelet/cAdvisor,
+# node-exporter and kube-state-metrics, on spark3 with a local-path volume. Served to the owner
+# under the console's /prom/ (behind Access); never exposed on its own.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: quantlay-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: quantlay-prometheus
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/metrics, nodes/proxy, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: quantlay-prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: quantlay-prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: quantlay-ops
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: quantlay-ops
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 30s
+    rule_files: [/etc/prometheus/alerts.yml]
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["127.0.0.1:9090"]
+        metrics_path: /prom/metrics
+      - job_name: cloudflared
+        # the tunnel connectors, one Deployment per tunnel (prod, lab, platform): metrics on :2000
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [quantlay, quantlay-lab, quantlay-ops]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            regex: cloudflared-edge|cloudflared|cloudflared-platform
+            action: keep
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_ip]
+            regex: (.+)
+            target_label: __address__
+            replacement: $1:2000
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+      - job_name: coredns
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names: [kube-system]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            regex: kube-dns;metrics
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: vllm
+        # The arms in the cluster: every pod labelled part-of=quantlay-models in the llm namespace
+        # (its quantlay.world/arm label names the arm). Nothing to add when a new arm appears.
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [llm]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_part_of]
+            regex: quantlay-models
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: http
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_quantlay_world_arm]
+            target_label: arm
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: openbao
+        # the secrets manager: seal state, request rates, token counts (unauthenticated metrics
+        # access is on in its listener; the namespace policy admits only estate networks)
+        metrics_path: /v1/sys/metrics
+        params: { format: [prometheus] }
+        static_configs:
+          - targets: ["openbao.shared-services.svc.cluster.local:8200"]
+            labels: { service: openbao, namespace: shared-services }
+      - job_name: nats
+        # the NATS servers' exporters (host network → node IPs); spark2 is the voter-only server
+        static_configs:
+          - targets: ["10.10.12.1:7777"]
+            labels: { node: spark1 }
+          - targets: ["10.10.13.2:7777"]
+            labels: { node: spark3 }
+          - targets: ["10.10.12.2:7777"]
+            labels: { node: spark2, role: voter-only }
+      - job_name: garage
+        # the data lake's Garage nodes: /metrics on the admin port (no token; the datalake network policy admits quantlay-ops only)
+        static_configs:
+          - targets: ["garage-0.garage.datalake.svc.cluster.local:3903"]
+            labels: { node: spark1 }
+          - targets: ["garage-1.garage.datalake.svc.cluster.local:3903"]
+            labels: { node: spark3 }
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [quantlay-ops]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            regex: node-exporter
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.quantlay-ops.svc.cluster.local:8080"]
+      - job_name: kubelet
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+      - job_name: cadvisor
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+        metric_relabel_configs:
+          - source_labels: [container]
+            regex: ""
+            action: drop
+  # What the estate alerts on: capacity that runs out quietly. A pod past its namespace's quota is refused at creation
+  # (FailedCreate), so a Job or a rollout stops without failing (2026-10-10: agent-harness's memory quota held the
+  # agent-server-profiles Job for hours, and the general planner never got its LangSmith tools). No Alertmanager yet:
+  # firing alerts are at /prom/alerts, and an agent with prometheus-mcp reads them as the ALERTS series.
+  alerts.yml: |
+    groups:
+      - name: capacity
+        rules:
+          - alert: QuotaNearlyFull
+            expr: kube_resourcequota{type="used"} / ignoring(type) (kube_resourcequota{type="hard"} > 0) >= 0.9
+            for: 10m
+            labels: {severity: warning}
+            annotations:
+              summary: "{{ $labels.namespace }}: quota {{ $labels.resourcequota }} {{ $labels.resource }} at {{ $value | humanizePercentage }} of its hard limit"
+              description: "A pod that would pass the quota is refused (FailedCreate, exceeded quota): Jobs don't start and rollouts stall, without failing. Raise the quota in the namespace's manifest, or free what holds it."
+          - alert: ContainerNearMemoryLimit
+            expr: max by (namespace, pod, container) (container_memory_working_set_bytes{container!=""}) / on (namespace, pod, container) max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"} > 0) >= 0.9
+            for: 15m
+            labels: {severity: warning}
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.pod }} {{ $labels.container }} at {{ $value | humanizePercentage }} of its memory limit"
+              description: "Past the limit, the kernel kills the container (OOMKilled) and it restarts. A container that keeps climbing is leaking; one that sits near its limit needs a higher one."
+          - alert: ContainerOOMKilled
+            expr: max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) * on (namespace, pod, container) max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[30m])) > 0
+            labels: {severity: critical}
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.pod }} {{ $labels.container }} was killed for its memory (OOMKilled) in the last 30 minutes"
+              description: "It ran past its memory limit and restarted; what it was doing stopped."
+          - alert: JobNotStarting
+            expr: (time() - kube_job_created > 600) and on (namespace, job_name) (kube_job_status_active == 0) and on (namespace, job_name) (kube_job_status_succeeded == 0) and on (namespace, job_name) (kube_job_status_failed == 0)
+            for: 5m
+            labels: {severity: warning}
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.job_name }} has run no pod in 10 minutes"
+              description: "Its pods can't be created (a quota, a missing ServiceAccount or Secret): kubectl -n {{ $labels.namespace }} get events --field-selector involvedObject.name={{ $labels.job_name }}"
+          - alert: DeploymentNotReady
+            expr: kube_deployment_status_replicas_unavailable > 0
+            for: 15m
+            labels: {severity: warning}
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.deployment }}: {{ $value }} replica(s) unavailable for 15 minutes"
+              description: "A rollout that stalled (its new pods refused, crashing or unschedulable) or a pod that won't come up: kubectl -n {{ $labels.namespace }} describe deployment {{ $labels.deployment }}"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-tsdb
+  namespace: quantlay-ops
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: quantlay-ops
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.13
+  selector:
+    app.kubernetes.io/name: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: quantlay-ops
+  labels:
+    app.kubernetes.io/name: prometheus
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: prometheus
+      annotations: { quantlay.world/config-rev: "4" }    # bump with a prometheus.yml change (no lifecycle reload)
+    spec:
+      serviceAccountName: prometheus
+      enableServiceLinks: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [spark3]
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          image: quay.io/prometheus/prometheus@sha256:e2c0ec1328ea4c7b64e88a424c04c155ac0ff669898e8d08e59bbfda1719876d
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=30d
+            - --storage.tsdb.retention.size=16GB
+            - --web.external-url=/prom/
+            - --web.route-prefix=/prom/
+          ports:
+            - containerPort: 9090
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /prom/-/ready
+              port: 9090
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /prom/-/healthy
+              port: 9090
+            periodSeconds: 30
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: tsdb
+              mountPath: /prometheus
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: tsdb
+          persistentVolumeClaim:
+            claimName: prometheus-tsdb

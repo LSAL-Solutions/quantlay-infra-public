@@ -1,0 +1,164 @@
+# Default deny, then exactly what each part needs. Pod labels: the chart's Deployments carry
+# app.kubernetes.io/name=langfuse with component=web | worker; its Postgres and Valkey sub-charts carry
+# app.kubernetes.io/name=postgresql | redis (instance=langfuse); ClickHouse (30-clickhouse.yaml) is
+# app.kubernetes.io/name=langfuse-clickhouse. The rules, all of them:
+#
+#   in   agent-harness (the agent server, and any eval runner in that namespace) -> web :3000
+#        the Cloudflare tunnel's connectors in quantlay-ops -> web :3000       (the owner's UI, behind Access)
+#        web, worker -> Postgres :5432, Valkey :6379, ClickHouse :8123 and :9000 (HTTP queries, native migrations)
+#        kubelet probes from the nodes' cni0
+#   out  web, worker -> those three, Garage in datalake :3900 (events, media), Anthropic's API on 443, GitHub's API on 443
+#        (the alerts' repository dispatch) and the llm namespace's Super :8602 and embeddings :8604 (Topics, and the
+#        LLM connections local-super and local-embed)
+#        everything -> kube-dns
+#
+# Nothing else: Postgres, Valkey and ClickHouse open no connection of their own, and no pod reaches the LAN, the
+# kube API or any other namespace than datalake and llm. Garage's side of the S3 rule is in datalake/10-networkpolicies.yaml;
+# the llm namespace admits the pod network on its own (llm/10-networkpolicy.yaml). The tunnel
+# connectors' side (egress to web :3000) is in quantlay-ops/27-cloudflared.yaml; the agent server has no egress
+# policy (its NetworkPolicy is ingress-only), so nothing in agent-harness needs a rule to reach this namespace.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: langfuse }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: langfuse }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from:                                                    # kubelet probes come from each node's cni0
+        - ipBlock: { cidr: 10.42.0.1/32 }
+        - ipBlock: { cidr: 10.42.1.1/32 }
+        - ipBlock: { cidr: 10.42.2.1/32 }
+---
+# The web service: the owner's browser through the tunnel, and the agent harness's SDK clients and eval scripts.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: langfuse-web-in, namespace: langfuse }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: langfuse, app.kubernetes.io/component: web } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared-platform } }
+      ports: [{ protocol: TCP, port: 3000 }]
+---
+# Web and worker go out to the three stores in this namespace, to Garage, and to Anthropic (the LLM-as-judge
+# evaluators run in the worker, the playground in web). Anthropic's published inbound range is 160.79.104.0/23
+# (platform.claude.com/docs/en/api/ip-addresses: "will not change without notice"; api.anthropic.com resolved to
+# 160.79.104.10 on 2026-12-07). A NetworkPolicy can't name a host, so the range is the rule.
+#
+# Two more, for the alerts and Topics (2026-12-08):
+#   GitHub  an alert's automation POSTs a repository dispatch to api.github.com (the worker; web for a test send). The
+#           rule is the "api" list of https://api.github.com/meta, IPv4 only (this cluster has no IPv6), as fetched
+#           2026-12-08; api.github.com resolved to 140.82.113.5, inside 140.82.112.0/20. GitHub changes the list without
+#           notice: when a dispatch times out, refresh it with
+#             curl -s https://api.github.com/meta | jq -r '.api[] | select(contains(":") | not)'
+#           and compare it with the ipBlocks below (the /32 entries move most).
+#   llm     Topics (the worker's summaries and embeddings, web's test of the models) and the playground reach the arms
+#           through the LLM connections local-super (vllm-super, 10.43.1.23:8602) and local-embed (vllm-embed,
+#           10.43.1.25:8604). A policy is matched after kube-proxy has rewritten a Service address to its pod, so these
+#           rules name the pods and their container ports (the Service ports here are the same numbers), as
+#           axis-learning's rules for Omni and Lightning do. Both are plain pods, not host-network ones. The llm
+#           namespace already admits the pod network (llm/10-networkpolicy.yaml). The hostnames the connections use
+#           (vllm-super.llm.internal, vllm-embed.llm.internal) are allowed by 40-langfuse.yaml's
+#           LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST, because Langfuse refuses *.internal and private addresses otherwise.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: langfuse-app-out, namespace: langfuse }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: langfuse }
+    matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [web, worker] }]
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: postgresql } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: redis } } }]
+      ports: [{ protocol: TCP, port: 6379 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: langfuse-clickhouse } } }]
+      ports: [{ protocol: TCP, port: 8123 }, { protocol: TCP, port: 9000 }]
+    - to:                                                      # the data lake's S3 (Garage)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to: [{ ipBlock: { cidr: 160.79.104.0/23 } }]             # api.anthropic.com
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:                                                      # api.github.com: the alerts' repository dispatch
+        - ipBlock: { cidr: 192.30.252.0/22 }
+        - ipBlock: { cidr: 185.199.108.0/22 }
+        - ipBlock: { cidr: 140.82.112.0/20 }
+        - ipBlock: { cidr: 143.55.64.0/20 }
+        - ipBlock: { cidr: 20.205.243.168/32 }
+        - ipBlock: { cidr: 20.87.245.6/32 }
+        - ipBlock: { cidr: 4.237.22.34/32 }
+        - ipBlock: { cidr: 4.228.31.149/32 }
+        - ipBlock: { cidr: 20.207.73.85/32 }
+        - ipBlock: { cidr: 20.27.177.116/32 }
+        - ipBlock: { cidr: 20.200.245.245/32 }
+        - ipBlock: { cidr: 20.175.192.149/32 }
+        - ipBlock: { cidr: 20.233.83.146/32 }
+        - ipBlock: { cidr: 20.29.134.17/32 }
+        - ipBlock: { cidr: 20.199.39.228/32 }
+        - ipBlock: { cidr: 20.217.135.0/32 }
+        - ipBlock: { cidr: 4.225.11.201/32 }
+        - ipBlock: { cidr: 20.250.119.72/32 }
+        - ipBlock: { cidr: 4.208.26.200/32 }
+        - ipBlock: { cidr: 20.26.156.210/32 }
+        - ipBlock: { cidr: 172.182.252.137/32 }
+        - ipBlock: { cidr: 4.249.131.166/32 }
+        - ipBlock: { cidr: 48.202.248.39/32 }
+        - ipBlock: { cidr: 48.204.201.2/32 }
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:                                                      # Topics' and the playground's summaries: Super
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: vllm-super } }
+      ports: [{ protocol: TCP, port: 8602 }]
+    - to:                                                      # Topics' embeddings
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: vllm-embed } }
+      ports: [{ protocol: TCP, port: 8604 }]
+---
+# The stores take connections from the two Langfuse Deployments, on their own port only, and open none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: postgres-in, namespace: langfuse }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: postgresql } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: langfuse } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: redis-in, namespace: langfuse }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: redis } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: langfuse } } }]
+      ports: [{ protocol: TCP, port: 6379 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: clickhouse-in, namespace: langfuse }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: langfuse-clickhouse } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: langfuse } } }]
+      ports: [{ protocol: TCP, port: 8123 }, { protocol: TCP, port: 9000 }]

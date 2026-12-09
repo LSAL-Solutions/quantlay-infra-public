@@ -1,0 +1,44 @@
+# hypervolume-live-prod: the live consumer for prod (namespace ml), on the prod producer volume (producer-work-prod-s2, spark2) and the
+# prod backend (hypervolume-db-writer-prod) and NATS user (nats-live-writer-prod). The digest is the quantmodel image that
+# carries src/hypervolume/live_consumer.py (main after LSAL-Solutions/quantmodel#51), bumped here by pull request.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+nameSuffix: -prod
+resources: [../../base]
+labels:
+  - pairs: { app.kubernetes.io/name: hypervolume-live-prod }
+    includeSelectors: true
+    includeTemplates: true
+  - pairs: { quantlay.world/env: prod }
+    includeTemplates: true
+patches:
+  - target: { kind: Deployment, name: hypervolume-live }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: hypervolume-live }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: consumer
+                env:
+                  - { name: QUANTLAY_ENV, value: prod }
+                  - { name: QUANTLAY_SITE, value: /home/leoc619/quantmodel-data/prod-site }
+                  - { name: QUANTLAY_ENGINE_WORKER, value: ml-live-prod }
+                  - { name: HYPERVOLUME_PRODUCTION_QUALIFIED, value: "1" }
+                  - name: NATS_URL
+                    valueFrom: { secretKeyRef: { name: nats-live-writer-prod, key: url } }
+                  - name: NATS_USER
+                    valueFrom: { secretKeyRef: { name: nats-live-writer-prod, key: user } }
+                  - name: NATS_PASSWORD
+                    valueFrom: { secretKeyRef: { name: nats-live-writer-prod, key: password } }
+                  - name: HYPERVOLUME_BACKEND_DSN
+                    valueFrom: { secretKeyRef: { name: hypervolume-db-writer-prod, key: HYPERVOLUME_BACKEND_DSN } }
+            volumes:
+              - name: work
+                persistentVolumeClaim: { claimName: producer-work-prod-s2 }
+images:
+  - name: registry.local:5000/quantmodel/quantmodel
+    digest: sha256:56577f473295889ef65e3abb6d1995d0814bd78d6f2e482edc97016debe1a342  # quantmodel main 61acfc95 (#52)

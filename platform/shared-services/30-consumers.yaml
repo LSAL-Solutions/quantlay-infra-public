@@ -1,0 +1,55 @@
+# How a namespace consumes secrets: a ServiceAccount `secrets-reader`, a SecretStore that logs into
+# OpenBao as that account (Kubernetes auth role = the namespace, policy = its team/env tree), and
+# ExternalSecrets that name the keys they want. The projected Secret is an ordinary Secret the
+# workload mounts or reads as env. Apply per namespace; quantlay's (prod) is the owner's apply.
+# Keys live at kv/<team>/<env>/<name>; the store's path is the mount (kv) and the role picks the tree.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: secrets-reader, namespace: quantlay-ops }
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: { name: openbao, namespace: quantlay-ops }
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: quantlay-ops
+          serviceAccountRef: { name: secrets-reader }
+---
+# The smoke test: the bootstrap stamp projected as Secret openbao-bootstrap in quantlay-ops.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: openbao-bootstrap, namespace: quantlay-ops }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: openbao-bootstrap, creationPolicy: Owner }
+  data:
+    - secretKey: stamp
+      remoteRef: { key: platform/ops/bootstrap, property: stamp }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: secrets-reader, namespace: llm }
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: { name: openbao, namespace: llm }
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: llm
+          serviceAccountRef: { name: secrets-reader }

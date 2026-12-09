@@ -1,0 +1,10 @@
+# The agent harness's read of a household (axis-study axis.api.harness): the study server's harness port, which only
+# the agent server reaches (platform/axis-learning/10-networkpolicies.yaml) and no tunnel routes to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: axis-harness-reads
+  labels: {app.kubernetes.io/name: axis-web, app.kubernetes.io/part-of: axis-learning, app.kubernetes.io/component: harness-reads}
+spec:
+  selector: {app.kubernetes.io/name: axis-web}
+  ports: [{name: harness, port: 8081, targetPort: harness}]

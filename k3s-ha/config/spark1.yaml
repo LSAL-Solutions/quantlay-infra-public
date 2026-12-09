@@ -1,0 +1,26 @@
+# HA control plane (owner 2026-09-29): this node is a k3s server in the embedded etcd cluster.
+# 2026-09-30 hardening: embedded registry mirror (Spegel), etcd snapshot schedule.
+server: https://10.10.12.2:6443
+node-name: spark1
+node-ip: 10.10.12.1
+flannel-iface: enp1s0f1np1
+cluster-cidr: 10.42.0.0/16
+service-cidr: 10.43.0.0/16
+write-kubeconfig-mode: "644"
+disable:
+  - traefik
+embedded-registry: true
+tls-san:
+  - spark1
+  - spark2
+  - spark3
+# 2026-10-08 (owner: "all 192 addresses are banned … 10.x is the cx7 link"): no WiFi SANs, and NodePorts
+# answer only on the CX7 fabric and localhost, never on the WiFi address.
+kube-proxy-arg:
+  - nodeport-addresses=10.10.0.0/16,127.0.0.0/8
+etcd-arg:
+  - heartbeat-interval=300
+  - election-timeout=3000
+  - peer-skip-client-san-verification=true
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 12

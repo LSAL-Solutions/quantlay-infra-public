@@ -1,0 +1,19 @@
+# Who may reach the shared services: pods and services in the cluster, the nodes' fabric, and the
+# LAN (the owner's CLI and the OpenBao UI). Nothing from the edge. Egress stays open to the cluster
+# (OpenBao's Kubernetes auth calls the API server's TokenReview; ESO talks to OpenBao and the API).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: estate-only
+  namespace: shared-services
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.42.0.0/16 }     # pods
+        - ipBlock: { cidr: 10.43.0.0/16 }     # services
+        - ipBlock: { cidr: 10.10.12.0/30 }    # fabric spark1-spark2
+        - ipBlock: { cidr: 10.10.13.0/30 }    # fabric spark2-spark3
+        - ipBlock: { cidr: 10.10.14.0/30 }    # fabric spark1-spark3 (when the DAC arrives)
+        - ipBlock: { cidr: 127.0.0.0/8 }

@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tensorlens-engine-ml
+spec:
+  # Paused (owner, 2026-10-12): the worker's command consumer has been stuck since 2026-10-11 13:32Z (a ValueError
+  # retry loop at max_ack_pending 1, ~4.9k pending). The backend rewrite replaces what it publishes.
+  replicas: 0
+  template:
+    metadata:
+      annotations:
+        quantlay.world/artifact-client-minor: '4.1'
+    spec:
+      containers:
+      - name: engine
+        env:
+        - name: TENSORLENS_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName

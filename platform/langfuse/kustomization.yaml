@@ -1,0 +1,6 @@
+# Self-hosted Langfuse for the agent harness's evals: namespace and budget, policies, OpenBao-backed secrets, a plain
+# ClickHouse, and the official chart as a HelmRelease (web, worker, Postgres, Valkey). The imperative steps (secrets in
+# OpenBao, the Garage bucket and key, the OpenBao role) are credentials.sh and README.md's first-run order.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [00-namespace.yaml, 10-networkpolicies.yaml, 20-secrets.yaml, 25-agent-harness-keys.yaml, 30-clickhouse.yaml, 40-langfuse.yaml]

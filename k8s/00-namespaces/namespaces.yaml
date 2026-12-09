@@ -1,0 +1,56 @@
+# Environment namespaces.
+#
+# Separation is by NAMESPACE, not by cluster: one k3s cluster, four isolated
+# environments plus shared infrastructure. Each carries a quota so a runaway job
+# in dev cannot starve prod, and a LimitRange so a pod that forgets to declare
+# resources still gets bounded ones rather than unlimited.
+#
+#   dev   scratch, experiments, notebooks
+#   test  reproducible verification before promotion
+#   prod  serving; the only env whose data is treated as authoritative
+#   dna   long-running research / model campaigns
+#   infra shared services: registry, observability
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dev
+  labels:
+    env: dev
+    tier: nonprod
+    # dev alone permits hostPath, because the notebook mounts the real home
+    # directory to run the host venv. This is a deliberate, scoped exemption —
+    # test and prod stay baseline, prod is restricted, so the weaker policy
+    # cannot leak upward by habit.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: test
+  labels: { env: test, tier: nonprod, pod-security.kubernetes.io/enforce: baseline }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod
+  labels:
+    env: prod
+    tier: prod
+    # Strictest tier: no hostPath, no privilege escalation, must run as
+    # non-root. Anything needing more does not belong in prod.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dna
+  labels: { env: dna, tier: research, pod-security.kubernetes.io/enforce: baseline }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: infra
+  labels: { env: infra, tier: platform }

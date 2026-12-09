@@ -1,0 +1,56 @@
+# The hypervolume engine's live consumer (quantmodel src/hypervolume/live_consumer.py, LSAL-Solutions/quantmodel#51): one
+# per env in the ML workspace. It consumes the backend live worker's observed-state hints (stream ql-<env>-live-events,
+# durable consumer hypervolume-live-<env>, made at its start), reads each state from KV ql-<env>-live, continues the
+# production hypervolume law from it and hands the game's live forecast to the env's backend inbox as hypervolume_engine.
+# It mounts the env's producer volume on the paths the code reads, as the forecast runs do (apps/quantmodel overlays):
+# the laws and the live inputs it prepares live there. Labels: app.kubernetes.io/component=live opens NATS (ml/live),
+# quantlay.world/component=hypervolume-db-publisher the backend inbox (platform/ml/25-hypervolume-backend-network.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hypervolume-live
+  labels: { app.kubernetes.io/component: live, app.kubernetes.io/part-of: quantlay }
+  annotations: { quantlay.world/git-repo: LSAL-Solutions/quantmodel }
+spec:
+  replicas: 1                      # one durable consumer per env
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: hypervolume-live } }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hypervolume-live
+        app.kubernetes.io/component: live
+        quantlay.world/component: hypervolume-db-publisher
+    spec:
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: consumer
+          image: registry.local:5000/quantmodel/quantmodel
+          command: [python, -m, src.hypervolume.live_consumer]
+          env:
+            - { name: QUANTLAY_ENV, value: unset }                      # the overlay's env
+            - { name: HYPERVOLUME_LIVE_PATHS, value: "2048" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+            - { name: XDG_CACHE_HOME, value: /tmp/cache }
+            - { name: CUDA_CACHE_PATH, value: /tmp/cuda-cache }
+            - { name: TORCH_HOME, value: /tmp/torch }
+            - { name: MPLCONFIGDIR, value: /tmp/mpl }
+            - { name: OMP_NUM_THREADS, value: "4" }
+            - { name: OPENBLAS_NUM_THREADS, value: "4" }
+          resources:
+            requests: { cpu: "1", memory: 4Gi, ephemeral-storage: 512Mi }
+            limits: { memory: 12Gi, ephemeral-storage: 4Gi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: work, mountPath: /home/leoc619/quantmodel-data, subPath: quantmodel-data }
+            - { name: work, mountPath: /home/leoc619/quantmodel/output, subPath: output }
+            - { name: work, mountPath: /home/leoc619/quantlay_bus, subPath: quantlay_bus }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }
+        - name: work
+          persistentVolumeClaim: { claimName: unset }                   # the overlay's producer volume

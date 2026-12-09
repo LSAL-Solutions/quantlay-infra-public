@@ -1,0 +1,32 @@
+# Only explicitly labelled output-publish Jobs (and the live engine, which carries the same labels) may reach the
+# matching backend's database: its inbox, as tensorlens_engine (quantmodel backend_publisher). This does not attach
+# writer access to training workers or the code location.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: tensorlens-publisher-lab, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: tensorlens-db-publisher
+      quantlay.world/env: lab
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: tensorlens-publisher-prod, namespace: ml }
+spec:
+  podSelector:
+    matchLabels:
+      quantlay.world/component: tensorlens-db-publisher
+      quantlay.world/env: prod
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-db } }
+      ports: [{ protocol: TCP, port: 5432 }]

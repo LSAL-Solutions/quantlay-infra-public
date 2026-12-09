@@ -1,0 +1,11 @@
+# Lab's backend, in quantlay-lab beside the lab cell (lab.quantlay.world): the base as it stands.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: quantlay-lab
+resources: [../../base]
+labels:
+  - pairs: { quantlay.world/env: lab }
+    includeTemplates: true
+images:
+  - name: registry.local:5000/quantlay/backend
+    digest: sha256:483a2a9bffa78d144c358a3e22c49cbc41618fb32a55acfd8007a87313019853  # tree 63d0abaf0c3a6c6cd3a5d38585e5c0043ca52192

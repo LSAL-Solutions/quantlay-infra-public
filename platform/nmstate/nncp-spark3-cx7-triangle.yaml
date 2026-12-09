@@ -1,0 +1,28 @@
+# spark3's end of the direct link (port 1, enp1s0f1np1 ↔ spark1 enp1s0f0np0). See the spark1 file.
+apiVersion: nmstate.io/v1
+kind: NodeNetworkConfigurationPolicy
+metadata:
+  name: spark3-cx7-triangle
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: spark3
+  desiredState:
+    interfaces:
+      - name: enp1s0f1np1
+        type: ethernet
+        state: up
+        mtu: 9000
+        ipv4:
+          enabled: true
+          dhcp: false
+          address:
+            - ip: 10.10.13.2
+              prefix-length: 32
+        ipv6:
+          enabled: false
+    routes:
+      config:
+        - destination: 10.10.12.1/32
+          next-hop-interface: enp1s0f1np1
+          metric: 100
+          table-id: 254

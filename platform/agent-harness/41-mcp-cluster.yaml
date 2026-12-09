@@ -1,0 +1,316 @@
+# The cluster as MCP tools for the harness's agents (HARNESS_MCP in 10-platform.yaml), all read-only:
+#
+#   kubernetes-mcp:8080/mcp   containers/kubernetes-mcp-server 0.0.67, --read-only (only tools annotated read-only
+#                             are offered), the core toolset, Secrets denied in its own config too
+#   flux-mcp:8080/mcp         controlplaneio-fluxcd/flux-operator-mcp 0.61.0, --read-only (no reconcile, suspend,
+#                             resume, apply or delete), secret values masked; its Flux docs search is built in
+#   prometheus-mcp:8080/mcp   pab1it0/prometheus-mcp-server 1.6.2 on the estate's Prometheus (quantlay-ops, served
+#                             under /prom)
+#
+# What the first two can read is decided by RBAC, not by their flags: each has its own ServiceAccount, bound to
+# agent-harness-mcp-reader, which can get, list and watch the cluster's objects and the estate's custom resources
+# and can't read Secrets, exec, attach, port-forward or mint tokens (no wildcard over the core group, which would
+# include Secrets). ConfigMaps, pod logs and events are readable: they are what debugging needs.
+#
+# Network: only the agent server reaches them, on 8080. The two cluster servers reach the API server, by the three
+# servers' node IPs on 6443 as platform/ml's policies do; the Prometheus server reaches Prometheus. DNS for all.
+# Each image is the project's own multi-arch index (linux/arm64 included) from ghcr.io, by the digests in
+# kustomization.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agent-harness-mcp-reader
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, pods/status, services, endpoints, events, configmaps, persistentvolumeclaims,
+                persistentvolumes, nodes, namespaces, replicationcontrollers, resourcequotas, limitranges, serviceaccounts]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets, controllerrevisions]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies, ingresses, ingressclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csidrivers, csinodes, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings, clusterroles, clusterrolebindings]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [apiregistration.k8s.io]
+    resources: [apiservices]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods, nodes]
+    verbs: [get, list]
+  # The estate's custom resources: Flux (toolkit, source-watcher, and the operator's kinds should it come), External
+  # Secrets' stores and ExternalSecrets (specs only: the values land in Secrets), agent-sandbox, Longhorn, ARC,
+  # Linkerd, nmstate and the Gateway API.
+  - apiGroups: [source.toolkit.fluxcd.io, kustomize.toolkit.fluxcd.io, helm.toolkit.fluxcd.io,
+                notification.toolkit.fluxcd.io, image.toolkit.fluxcd.io, source.extensions.fluxcd.io,
+                fluxcd.controlplane.io, external-secrets.io, agents.x-k8s.io, extensions.agents.x-k8s.io, longhorn.io,
+                actions.github.com, policy.linkerd.io, linkerd.io, workload.linkerd.io, nmstate.io,
+                gateway.networking.k8s.io]
+    resources: ["*"]
+    verbs: [get, list, watch]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubernetes-mcp
+  namespace: agent-harness
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flux-mcp
+  namespace: agent-harness
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agent-harness-mcp-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agent-harness-mcp-reader
+subjects:
+  - {kind: ServiceAccount, name: kubernetes-mcp, namespace: agent-harness}
+  - {kind: ServiceAccount, name: flux-mcp, namespace: agent-harness}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubernetes-mcp-config
+  namespace: agent-harness
+data:
+  # kubernetes-mcp-server's TOML (its docs/configuration.md). Read-only and Secrets denied, on top of RBAC; the core
+  # toolset (pods, generic resources, events, nodes); no kubeconfig toolset (it runs in-cluster, as itself) and no
+  # Helm (Helm keeps releases in Secrets). Stateless: no change notifications to hold per client.
+  config.toml: |
+    port = "8080"
+    read_only = true
+    stateless = true
+    cluster_provider_strategy = "in-cluster"
+    toolsets = ["core"]
+    list_output = "table"
+
+    [[denied_resources]]
+    group = ""
+    version = "v1"
+    kind = "Secret"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubernetes-mcp
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: kubernetes-mcp}
+  ports: [{name: mcp, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubernetes-mcp
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: kubernetes-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: kubernetes-mcp}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: kubernetes-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+      annotations:
+        quantlay.world/kubernetes-mcp-config: "2026-10-07"   # a new value rolls the pod after a config change
+    spec:
+      serviceAccountName: kubernetes-mcp   # its token is how it reads the cluster (agent-harness-mcp-reader)
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: kubernetes-mcp
+          image: ghcr.io/containers/kubernetes-mcp-server:v0.0.67   # digest in kustomization.yaml
+          args: [--config, /etc/kubernetes-mcp-server/config.toml]
+          env:
+            - {name: HOME, value: /tmp}   # the client's discovery cache
+          ports: [{name: mcp, containerPort: 8080}]
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/kubernetes-mcp-server, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 20}
+      volumes:
+        - {name: config, configMap: {name: kubernetes-mcp-config}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flux-mcp
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: flux-mcp}
+  ports: [{name: mcp, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flux-mcp
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: flux-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: flux-mcp}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: flux-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+    spec:
+      serviceAccountName: flux-mcp   # its token is how it reads the cluster (agent-harness-mcp-reader)
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: flux-mcp
+          image: ghcr.io/controlplaneio-fluxcd/flux-operator-mcp:v0.61.0   # digest in kustomization.yaml
+          # In-cluster it uses its ServiceAccount (it sees KUBERNETES_SERVICE_HOST); streamable HTTP at /mcp.
+          args: [serve, --transport=http, --port=8080, --read-only=true, --mask-secrets=true]
+          env:
+            - {name: HOME, value: /tmp}   # the client's discovery cache
+          ports: [{name: mcp, containerPort: 8080}]
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          # It serves /mcp only, so the probes check the port.
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          livenessProbe: {tcpSocket: {port: 8080}, initialDelaySeconds: 10, periodSeconds: 20}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cluster-mcp
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [kubernetes-mcp, flux-mcp]}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [agent-server]}]
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:                                                   # the API server: the three k3s servers
+        - ipBlock: {cidr: 10.10.12.1/32}
+        - ipBlock: {cidr: 10.10.12.2/32}
+        - ipBlock: {cidr: 10.10.13.2/32}
+      ports: [{protocol: TCP, port: 6443}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-mcp
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: prometheus-mcp}
+  ports: [{name: mcp, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus-mcp
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: prometheus-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: prometheus-mcp}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: prometheus-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: prometheus-mcp
+          image: ghcr.io/pab1it0/prometheus-mcp-server:1.6.2   # digest in kustomization.yaml
+          env:
+            # The estate's Prometheus serves under /prom (platform/quantlay-ops/50-prometheus.yaml), as the harness's
+            # own HARNESS_PROMETHEUS_URL reads it; the server appends /api/v1/... to this.
+            - {name: PROMETHEUS_URL, value: "http://prometheus.quantlay-ops.svc.cluster.local:9090/prom"}
+            - {name: PROMETHEUS_MCP_SERVER_TRANSPORT, value: http}
+            - {name: PROMETHEUS_MCP_BIND_HOST, value: 0.0.0.0}
+            - {name: PROMETHEUS_MCP_BIND_PORT, value: "8080"}
+            - {name: PROMETHEUS_DISABLE_LINKS, value: "true"}   # links to the in-cluster UI mean nothing to a model
+          ports: [{name: mcp, containerPort: 8080}]
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /health, port: 8080}, initialDelaySeconds: 10, periodSeconds: 20}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-mcp
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: prometheus-mcp}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [agent-server]}]
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: quantlay-ops}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: prometheus}
+      ports: [{protocol: TCP, port: 9090}]

@@ -1,0 +1,144 @@
+# Langfuse 4.94.0 as a Flux HelmRelease (helm-controller is live): the official chart langfuse/langfuse-k8s 2.3.3, values
+# in git. What runs, and what does not:
+#
+#   web, worker       the chart's two Deployments (langfuse/langfuse and langfuse/langfuse-worker, multi-arch)
+#   Postgres          the chart's bundled sub-chart (groundhog2k/postgres), on the cluster's mirrored postgres:17 image
+#   Valkey            the chart's bundled sub-chart (valkey-io/valkey): the queue and cache; noeviction, as Langfuse requires
+#   ClickHouse        NOT the chart's (it needs the ClickHouse operator and cert-manager, neither installed, and three
+#                     Keeper pods): 30-clickhouse.yaml, a single plain StatefulSet the chart is pointed at below
+#   S3                NOT the chart's SeaweedFS: Garage in datalake (bucket `langfuse`, path style), key from OpenBao
+#
+# Every credential is an existing Secret made by External Secrets from OpenBao (20-secrets.yaml); this file carries none.
+# Images are public, pinned by the multi-arch index digest of their tag (each lists linux/arm64: IMAGES.md), pulled as the
+# agent-harness's MCP images are, so there is nothing to mirror by hand. Nothing else leaves the cluster but
+# api.anthropic.com (the LLM-as-judge and the playground), api.github.com (the alerts' repository dispatch) and the llm
+# namespace's Super and embeddings (Topics): 10-networkpolicies.yaml; TELEMETRY_ENABLED is false.
+#
+# The chart creates a Secret `langfuse-app` that stays empty here (salt, encryption key and nextauth secret are ours).
+# A Secret that changes is read by a pod when it starts: `kubectl -n langfuse rollout restart deploy/langfuse-web
+# deploy/langfuse-worker` after rotating one.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: { name: langfuse, namespace: langfuse }
+spec:
+  interval: 12h
+  url: https://langfuse.github.io/langfuse-k8s
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: { name: langfuse, namespace: langfuse }
+spec:
+  interval: 10m
+  timeout: 15m                                       # the first start runs the Postgres and ClickHouse migrations
+  chart:
+    spec:
+      chart: langfuse
+      version: 2.3.3
+      sourceRef: { kind: HelmRepository, name: langfuse }
+      interval: 12h
+  install: { remediation: { retries: 3 } }
+  upgrade: { remediation: { retries: 3 } }
+  values:
+    langfuse:
+      salt: { secretKeyRef: { name: langfuse-keys, key: SALT } }
+      encryptionKey: { secretKeyRef: { name: langfuse-keys, key: ENCRYPTION_KEY } }
+      nextauth:
+        url: https://langfuse.ctechgrp.com         # the owner's address (README: the UI); the agent server uses the in-cluster Service
+        secret: { secretKeyRef: { name: langfuse-keys, key: NEXTAUTH_SECRET } }
+      features:
+        telemetryEnabled: false                      # TELEMETRY_ENABLED=false
+        signUpDisabled: true                         # the owner's account is made headless (langfuse-init); nobody else signs up
+      additionalEnv:                                 # on web and worker both (the playground and a connection's test run in web; Topics and the evaluators in the worker)
+        # Langfuse refuses an LLM connection whose base URL is a *.internal name or resolves to a private address (SSRF
+        # guard). These two are the llm namespace's Super and embeddings (platform/llm, the private zone llm.internal),
+        # the only hosts exempted: LANGFUSE_LLM_CONNECTION_ALLOWED_HOSTS would instead reject every other host, Anthropic's
+        # included. A host listed here skips the IP check completely, so list nothing else.
+        - { name: LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST, value: "vllm-super.llm.internal,vllm-embed.llm.internal" }
+      serviceAccount: { create: true, automountServiceAccountToken: false }
+      image: { pullPolicy: IfNotPresent }            # the chart's default is Always; every pin below is a digest
+      podSecurityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: { type: RuntimeDefault } }   # both images run as uid 1001
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      affinity:                                      # where Longhorn keeps its copies and Garage runs; never spark2
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [spark1, spark3] }]
+      web:
+        image:
+          registry: docker.io
+          tag: 4.94.0@sha256:6a08d0f90e11e05149197117602735d9aaa98c30eeeb445bc1844538f499aa67
+        resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 2Gi } }
+        pdb: { create: false }                       # one replica: a budget would only block a drain
+        pod:
+          additionalEnvFrom:
+            - secretRef: { name: langfuse-init }     # LANGFUSE_INIT_*: the org, the project `agent-harness`, its API keys, the owner's login
+      worker:
+        image:
+          registry: docker.io
+          tag: 4.94.0@sha256:32b94b87c99ad51375e5dddf15c57f572e3d8a59aa602c63e68158c014caad8d
+        resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 2Gi } }
+        pdb: { create: false }
+    postgresql:
+      deploy: true
+      auth:
+        username: langfuse
+        database: langfuse
+        existingSecret: langfuse-postgresql-auth     # POSTGRES_*, USERDB_* (20-secrets.yaml); the sub-chart reads the same Secret
+        secretKeys: { userPasswordKey: USERDB_PASSWORD }
+      settings: { existingSecret: langfuse-postgresql-auth }
+      userDatabase: { existingSecret: langfuse-postgresql-auth }
+      image:                                         # the cluster's mirrored postgres:17 (arm64): the one ml, axis-learning and agent-harness run
+        registry: registry.local:5000
+        repository: postgres
+        tag: 17@sha256:40e09a2a64b9404310c27e6aed00fab58960f385279baa46d6fb575d3660914a
+      storage: { className: longhorn, requestedSize: 5Gi }
+      resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+      initResources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+      podSecurityContext: { fsGroup: 999, supplementalGroups: [999], seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [spark1, spark3] }]
+    redis:
+      deploy: true
+      auth:
+        username: default
+        existingSecret: langfuse-redis-auth          # key `default`: the Valkey ACL user's password (20-secrets.yaml)
+        existingSecretPasswordKey: default
+        usersExistingSecret: langfuse-redis-auth
+      image:
+        registry: docker.io
+        repository: valkey/valkey
+        tag: 8.0.13@sha256:3a1994e6054d97ec975adfaf05eea3c9be77aef47e61696030491a515b44f9fc   # the line Langfuse's chart tests (8.0)
+      dataStorage: { enabled: true, className: longhorn, requestedSize: 1Gi }
+      deploymentStrategy: Recreate                   # the sub-chart runs a Deployment on a ReadWriteOnce volume: a rolling update would wait on its own claim
+      valkeyConfig: |
+        maxmemory-policy noeviction
+        maxmemory 512mb
+      resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 768Mi } }
+      initResources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [spark1, spark3] }]
+    clickhouse:
+      deploy: false                                  # 30-clickhouse.yaml
+      host: langfuse-clickhouse
+      cluster: { enabled: false }                    # CLICKHOUSE_CLUSTER_ENABLED=false: one node, no Keeper, unclustered migrations
+      auth:
+        username: default
+        existingSecret: langfuse-clickhouse-auth
+        existingSecretKey: password
+    s3:
+      deploy: false                                  # Garage, not the chart's SeaweedFS
+      bucket: langfuse
+      region: garage
+      endpoint: http://s3.datalake.svc.cluster.local
+      forcePathStyle: true
+      accessKeyId: { secretKeyRef: { name: langfuse-s3, key: AWS_ACCESS_KEY_ID } }
+      secretAccessKey: { secretKeyRef: { name: langfuse-s3, key: AWS_SECRET_ACCESS_KEY } }
+      eventUpload: { prefix: events/ }
+      mediaUpload: { prefix: media/ }                # presigned URLs name the in-cluster endpoint: a browser can't open them (README)
+      batchExport: { enabled: false }                # same reason: its download link would name the in-cluster endpoint

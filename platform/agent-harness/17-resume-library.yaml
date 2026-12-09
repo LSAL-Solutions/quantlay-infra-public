@@ -1,0 +1,79 @@
+# The résumé's libraries, loaded into tenant resume-visitors, which resume-ask searches (agent-harness middleware/retrieve_first.py
+# for the first, `search_knowledge` on demand for the second):
+#   resume       the documents Ask quotes (live-resume corpus/), searched before it answers
+#   resume-docs  the README and docs of seven repositories (live-resume corpus-sources.yaml), after a safety pass that redacts
+#                private addresses, cluster hostnames, e-mail addresses, OpenBao paths and home directories and leaves out a
+#                file with anything credential-like in it (live-resume ci/sync_docs.py)
+#
+# Both arrive in one image: when either changes on live-resume's main (its corpus/ or a source repository's docs, which send
+# `docs-changed`), its CI (.github/workflows/ingest.yml) builds /corpus and /docs-corpus through the shared buildkitd, each file
+# dated by its last commit, and ci/promote.py commits the digest to kustomization.yaml here. CI never writes the cluster or the
+# database: this Job does, in this namespace, with the database password the server already has. The init container copies
+# both directories out of the corpus image; the loader is the agent server's own image, so a library is written by the code that
+# reads it. `--prune` makes each library match its directory, so a file deleted there, or marked `public: false`, leaves it.
+#
+# The two loads run one after the other, `resume` first, and each is reported on its own ("== resume-docs: loaded" or
+# "FAILED" in the log): a failure in one never hides the other's result, and the Job fails if either failed. A failed Job runs
+# the pod again (backoffLimit) and both loads again; a load is idempotent (a file whose write fails is reported and the others
+# are kept), so whatever one load missed, the next one finishes.
+#
+# Flux recreates the Job when either digest moves (the force annotation: a Job's template is immutable), so a new corpus or new
+# docs load at once and a new server reloads both with its own loader.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: resume-library
+  namespace: agent-harness
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: resume-library}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: corpus
+          image: registry.local:5000/personal/resume-corpus   # digest: kustomization.yaml images (live-resume CI)
+          command: ["cp", "-r", "--preserve=timestamps", "/corpus", "/docs-corpus", "/work/"]   # the loader reads a file's date from its time
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: work, mountPath: /work}]
+      containers:
+        - name: load
+          image: registry.local:5000/agent-harness/agent-server   # digest: kustomization.yaml images (agent-protocol CI)
+          command: ["sh", "-c"]
+          args:
+            - |
+              status=0
+              load() {   # library, directory: one load's failure is said by name and never stops the other
+                echo "== $1: loading $2"
+                if python -m agent_harness.backend.library resume-visitors "$1" "$2" --prune; then
+                  echo "== $1: loaded"
+                else
+                  echo "== $1: FAILED (exit $?)"
+                  status=1
+                fi
+              }
+              load resume /work/corpus
+              load resume-docs /work/docs-corpus
+              exit "$status"
+          envFrom:
+            - configMapRef: {name: agent-server-config}   # HARNESS_EMBED_URL: the store's embedding model, as the server indexes
+          env:
+            - name: HARNESS_PG_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+            - name: APS_DATABASE
+              value: postgresql://agent_harness:$(HARNESS_PG_PASSWORD)@postgres.harness.internal:5432/agent_harness
+            - {name: HOME, value: /tmp}
+          # platform-budget is near its 18-CPU limit; with the profile Job (same trigger, 500m) both fit at once
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: work, mountPath: /work, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 128Mi}}
+        - {name: work, emptyDir: {sizeLimit: 64Mi}}   # the notes and the docs: about 2 MiB today

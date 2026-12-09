@@ -1,0 +1,37 @@
+# The producers' working sets (quantmodel-data, nfl_data, output, quantlay_bus; ~51 GB each, 150 Gi claims) live on
+# spark2 (owner 2026-10-06: "make it permanent home"): Dagster's runs on spark3 took memory from Super, which fills
+# that node. local-path binds on first use; the runs (the launcher's runK8sConfig) and the live engines carry
+# nodeSelector spark2 and its no-workloads toleration. Copied from spark3 on 2026-10-06 (all files, by count).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: producer-work-s2, namespace: ml, labels: { quantlay.world/env: lab } }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 150Gi } }
+---
+# Prod's own working set (the prod code location and the prod live engine mount this one; lab runs can never write it).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: producer-work-prod-s2, namespace: ml, labels: { quantlay.world/env: prod } }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 150Gi } }
+---
+# The spark3 originals, kept unmounted as the way back until spark2 has run a week; then delete them.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: producer-work, namespace: ml }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 150Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: producer-work-prod, namespace: ml }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 150Gi } }

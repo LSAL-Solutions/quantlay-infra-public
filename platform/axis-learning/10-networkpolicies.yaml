@@ -1,0 +1,190 @@
+# Default deny, then exactly what each part needs, the same in both namespaces. The web app is reached only through
+# its tunnel: no host port, nothing from the WiFi LAN (owner 2026-10-08: no 192.168 addresses in the cluster).
+#   cloudflared → the web app :8080               (the public edge behind Cloudflare Access, 60-cloudflared.yaml)
+#   in lab, the agent harness's agent-server → the web app :8081   (its Axis team reading a household, never the edge)
+#   web app → its Postgres :5432, NATS on spark1 + spark3 :4222 (the old server's), the internet on 443 (Auth0's
+#             signing keys; in prod the guide writer's Claude, api.anthropic.com), the Omni arm in llm :8600 (writing guides from photos, the study helper), in prod the
+#             Lightning arm :8601 (checking her answers; lab checks through the agent harness's agents) and Garage
+#             in datalake :3900 (guides' pictures)
+#   cloudflared → Supabase Realtime :4000 (the site's /socket/); Realtime → Postgres :5432
+#   everything → kube-dns; kubelet probes from the nodes' cni0
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: axis-learning }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: axis-learning }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]                                       # kubelet probes (cni0)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-web, namespace: axis-learning }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]  # the public edge (60-cloudflared.yaml)
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:                                                                                # NATS (spark2 never takes clients)
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }]                                             # Auth0's signing keys (accounts mode)
+    - to:                                                                                # guides from photos, the study helper
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: vllm-omni } }
+      ports: [{ protocol: TCP, port: 8600 }]
+    - to:                                                                                # answer checks (typed, Lightning)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: vllm-lightning } }
+      ports: [{ protocol: TCP, port: 8601 }]
+    - to:                                                                                # guides' pictures (Garage, sealed)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-postgres, namespace: axis-learning }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }        # live updates (45-realtime.yaml)
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres-dump } }
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-postgres-dump, namespace: axis-learning }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres-dump } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# ---- lab: the same, without the LAN DNS (prod answers for every name under home) ----
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: axis-learning-lab }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: axis-learning-lab }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]                                       # kubelet probes (cni0)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-web, namespace: axis-learning-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]  # the public edge (60-cloudflared.yaml)
+      ports: [{ protocol: TCP, port: 8080 }]
+    - from:                                                                              # the agent harness's reads of a
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }   # household (its Axis team's
+          podSelector: { matchLabels: { app.kubernetes.io/name: agent-server } }               # /axis/ mount)
+      ports: [{ protocol: TCP, port: 8081 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: vllm-omni } }
+      ports: [{ protocol: TCP, port: 8600 }]
+    - to:                                                                                # guides' pictures (Garage, sealed)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to:                                                                                # the agent harness's agents
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: agent-server } }
+      ports: [{ protocol: TCP, port: 2026 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-postgres, namespace: axis-learning-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }        # live updates (45-realtime.yaml)
+        - podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres-dump } }   # lab's nightly dump (2026-10-11)
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-postgres-dump, namespace: axis-learning-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres-dump } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-realtime, namespace: axis-learning }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]  # the site's /socket/ (60-cloudflared.yaml)
+      ports: [{ protocol: TCP, port: 4000 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: axis-realtime, namespace: axis-learning-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]  # the site's /socket/ (60-cloudflared.yaml)
+      ports: [{ protocol: TCP, port: 4000 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]

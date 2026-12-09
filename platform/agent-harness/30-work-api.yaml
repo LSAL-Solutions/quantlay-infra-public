@@ -1,0 +1,151 @@
+# The Work board's API for the estate console: NpgsqlRest 3.21.0 over the harness's Postgres
+# (agent-harness docs/BOARD.md). The board lives in the `work` schema there. Agents change it directly, the
+# console through these endpoints:
+#
+#   GET  /api/work                   the board (QuantlayWorkV1)
+#   POST /api/work/intents           one change, by the person in X-Work-Actor
+#   GET  /api/work/changes?since=N   waits up to 55 s and answers when anyone changes the board
+#
+# The endpoints take no sign-in of their own. Owner's decision (2026-10-07): this API is reachable only from
+# the console's proxy (the NetworkPolicy below), which fills X-Work-Actor from the Cloudflare Access sign-in
+# (platform/quantlay-ops/30-console.yaml).
+#
+# Before the first start, in order: the image mirrored to registry.local, the work-api-credentials Secret
+# made, and the harness platform image carrying the board (agent-harness PR #35) promoted into
+# kustomization.yaml. Each is in WORK_API.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: work-api-config
+  namespace: agent-harness
+data:
+  # NpgsqlRest's appsettings.json. It connects as work_api, a login that may run work.board(), work.intents()
+  # and work.changes() and nothing else; its password comes from the Secret ({!...}: no start without it).
+  # Only routines whose comment carries an HTTP line become endpoints: those three. A refusal's SQLSTATE
+  # (WKnnn) carries its HTTP status; the board's words are the response's title.
+  appsettings.json: |
+    {
+      "Urls": "http://0.0.0.0:8080",
+      "ConnectionStrings": {
+        "Default": "Host=postgres.harness.internal;Port=5432;Database=agent_harness;Username=work_api;Password={!WORK_API_PASSWORD};Application Name=work-api"
+      },
+      "HealthChecks": {"Enabled": true, "Path": "/health", "ReadyPath": "/health/ready", "LivePath": "/health/live"},
+      "NpgsqlRest": {"IncludeSchemas": ["work"]},
+      "ErrorHandlingOptions": {
+        "ErrorCodePolicies": [{"Name": "Default", "ErrorCodes": {
+          "42501": {"StatusCode": 403, "Title": "Insufficient Privilege", "Details": null, "Type": null},
+          "57014": {"StatusCode": 205, "Title": "Cancelled", "Details": null, "Type": null},
+          "P0001": {"StatusCode": 400, "Title": null, "Details": null, "Type": null},
+          "P0004": {"StatusCode": 400, "Title": null, "Details": null, "Type": null},
+          "WK400": {"StatusCode": 400, "Title": null, "Details": null, "Type": null},
+          "WK403": {"StatusCode": 403, "Title": null, "Details": null, "Type": null},
+          "WK404": {"StatusCode": 404, "Title": null, "Details": null, "Type": null},
+          "WK409": {"StatusCode": 409, "Title": null, "Details": null, "Type": null}}}]
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: work-api
+  namespace: agent-harness
+spec:
+  clusterIP: 10.43.1.30   # pinned: the console's nginx reaches it by a hostAlias, so it starts without DNS
+  selector: {app.kubernetes.io/name: work-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: work-api
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: work-api, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: work-api}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: work-api, app.kubernetes.io/part-of: agent-harness}
+      annotations:
+        quantlay.world/work-api-config: "2026-10-10"   # a new value rolls the pod after a config change
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10002, runAsGroup: 10002, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        # The board's schema and the work_api login, from the harness image (agent_harness.backend.board):
+        # created or brought up to date, safe to run on every start. The first time, it also copies in the
+        # board the ops service kept (only into a board never written; afterwards it does nothing).
+        - name: board-schema
+          image: registry.local:5000/agent-harness/platform:20261006-bbfc0a0   # digest in kustomization.yaml
+          command: [python, -m, agent_harness.backend.board, setup, --api-role, work_api,
+                    --import-from, "http://quantlay-ops.quantlay-ops.svc.cluster.local:8710/work", --actor, ops-service]
+          env:
+            - name: HARNESS_PG_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+            # the board's database, as the schema's owner (agent-harness backend/board.py database_address)
+            - name: HARNESS_BOARD_DATABASE
+              value: postgresql://agent_harness:$(HARNESS_PG_PASSWORD)@postgres.harness.internal:5432/agent_harness
+            - name: WORK_API_PASSWORD
+              valueFrom: {secretKeyRef: {name: work-api-credentials, key: password}}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 500m, memory: 384Mi}}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+                            capabilities: {drop: [ALL]}}   # the harness image's own user
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      containers:
+        - name: npgsqlrest
+          image: registry.local:5000/npgsqlrest:v3.21.0-arm   # digest in kustomization.yaml (WORK_API.md)
+          args: [/etc/npgsqlrest/appsettings.json]
+          env:
+            - {name: HOME, value: /tmp}
+            - name: WORK_API_PASSWORD
+              valueFrom: {secretKeyRef: {name: work-api-credentials, key: password}}
+          ports: [{name: http, containerPort: 8080}]
+          # Each console waiting on /api/work/changes holds one database connection, for up to 55 s.
+          resources: {requests: {cpu: 20m, memory: 48Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/npgsqlrest, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          startupProbe: {httpGet: {path: /health/live, port: 8080}, periodSeconds: 2, failureThreshold: 30}
+          readinessProbe: {httpGet: {path: /health/ready, port: 8080}, periodSeconds: 10, timeoutSeconds: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: 8080}, periodSeconds: 20}
+      volumes:
+        - {name: config, configMap: {name: work-api-config}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+# The console's proxy is the only way in (owner 2026-10-07): it is what vouches for X-Work-Actor.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: work-api-from-the-console
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: work-api}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: quantlay-ops}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: estate-console}
+      ports: [{protocol: TCP, port: 8080}]
+---
+# work-api to the database (database-for-the-server in 10-platform.yaml admits the agent server; this adds
+# work-api).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database-for-work-api
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: harness-postgres}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: work-api}
+      ports: [{protocol: TCP, port: 5432}]

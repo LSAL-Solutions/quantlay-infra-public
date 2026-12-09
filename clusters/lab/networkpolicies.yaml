@@ -1,0 +1,70 @@
+# quantlay-lab network baseline: default deny, then exactly the paths the lab needs.
+#   LAN/nodes → web cell :80/:8080 (NodePort 31581, probes)      cell → the backend (rest :3000, realtime :4000,
+#                                                                 accounts and tickets :8080)
+#   (the old data backend, the report datastore, the session service and the Desk were retired 2026-10-12; their
+#   routes answer 410)
+#   everyone → kube-dns; Prometheus (quantlay-ops) → every pod
+# Add a rule here when a lab service gains a dependency; nothing in lab may reach the dev host.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: quantlay-lab }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-dns-and-observability, namespace: quantlay-lab }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }   # Prometheus, the ops reader
+        - ipBlock: { cidr: 10.42.0.0/16 }                                                       # kubelet probes (cni0)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: web-cell, namespace: quantlay-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-web } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.10.12.0/30 }
+        - ipBlock: { cidr: 10.10.13.0/30 }
+        - ipBlock: { cidr: 10.10.14.0/30 }
+        - ipBlock: { cidr: 10.42.0.0/16 }
+      ports: [{ protocol: TCP, port: 80 }, { protocol: TCP, port: 8080 }]
+  egress:
+    # the backend (apps/quantlay-backend), as nginx routes it: PostgREST and Realtime under /backend/, the account
+    # service at /api/, the ticket reader at /api/tickets/ (their ingress admits the cells)
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } } }]
+      ports: [{ protocol: TCP, port: 3000 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-realtime } } }]
+      ports: [{ protocol: TCP, port: 4000 }]
+    - to: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In,
+                                                values: [quantlay-backend-accounts, quantlay-backend-tickets] }] } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+
+---
+# The MCP server: public through the lab tunnel's connectors; checks Auth0 tokens against the tenant's keys.
+# (Its quantlay-data reads went with the old data backend, 2026-10-12.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: mcp, namespace: quantlay-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: mcp } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]
+      ports: [{ protocol: TCP, port: 8730 }]
+  egress:
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]   # Auth0 JWKS
+      ports: [{ protocol: TCP, port: 443 }]
+

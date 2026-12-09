@@ -1,0 +1,21 @@
+# Where ComfyUI finds the video weights: snapshots in spark1's Hugging Face cache, mounted read-only at /hf/hub (as the
+# vLLM arms read theirs). By snapshot, never by tag (README: Model identity). The LTX-2.5 repo is laid out in ComfyUI's
+# own folder names, so each folder maps to itself. Fetched on spark1 as leoc619 into the default cache,
+# ~/.cache/huggingface/hub (no HF_HOME or HF_HUB_CACHE set), which is the hostPath 35-video-ltx.yaml mounts, with (the
+# LTX repo is gated: a token from an account that accepted the LTX-2.x Community License):
+#   hf download Lightricks/LTX-2.5 --revision 49b093a39c19169a8a81721dcc541e07e945232f --include <the files below>
+#   hf download Comfy-Org/gemma-4 --revision 63d0f7c476756b88910170c1df75e2384ea1af31 --include text_encoders/gemma4_e2b_it_int8_convrot.safetensors
+# LTX-2.5 files: diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors (what ComfyUI's
+# LTX-2.5 templates load) and -nvfp4.safetensors, text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot,
+# vae/ltx-2.5-video-vae-bf16 and -audio-vae-bf16, latent_upscale_models/* and model_patches/*. Gemma 4 E2B (Apache 2.0)
+# is the templates' prompt enhancer (TextGenerateLTX2Prompt).
+ltx-2-5:
+  base_path: /hf/hub/models--Lightricks--LTX-2.5/snapshots/49b093a39c19169a8a81721dcc541e07e945232f/
+  diffusion_models: diffusion_models/
+  text_encoders: text_encoders/
+  vae: vae/
+  latent_upscale_models: latent_upscale_models/
+  model_patches: model_patches/
+gemma-4:
+  base_path: /hf/hub/models--Comfy-Org--gemma-4/snapshots/63d0f7c476756b88910170c1df75e2384ea1af31/
+  text_encoders: text_encoders/

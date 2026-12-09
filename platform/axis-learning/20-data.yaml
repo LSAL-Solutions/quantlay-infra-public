@@ -1,0 +1,20 @@
+# The web app's files: guides (and the photos added to them), her answers, the reviews and every turned-in
+# round, as JSON. With accounts on they move into Postgres (the first household imports them) and this
+# volume keeps the originals. Here in platform/ (prune off) so no change to the app can delete it. local-path
+# binds on first use, so the web app pins its node: prod spark1, lab spark3.
+# Prod's copy of Axis's data comes over from the old home namespace once: migrate-from-home.sh.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: axis-web-data, namespace: axis-learning }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: axis-web-data, namespace: axis-learning-lab }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: { requests: { storage: 2Gi } }

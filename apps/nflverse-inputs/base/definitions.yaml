@@ -1,0 +1,29 @@
+# Immutable bridge into the already-qualified ingestion implementation. A code
+# change requires a new vN name in both the Pod volume and each run context.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nflverse-inputs-definitions-v1
+immutable: true
+data:
+  inputs.py: |
+    """Raw NFLverse inputs only. Importing these definitions starts no job."""
+    import dagster as dg
+    from src.orchestration import nflverse
+
+    # Stage safely beside the old locations. Enable only after their matching
+    # ingest schedule is stopped and this location has passed its handoff check.
+    ingest_schedule = dg.ScheduleDefinition(
+        name="nflverse_ingest_on_update_times",
+        job=nflverse.ingest_job,
+        cron_schedule=nflverse.UTC_TIMES,
+        execution_timezone="UTC",
+        default_status=dg.DefaultScheduleStatus.STOPPED,
+    )
+    defs = dg.Definitions(
+        assets=[*nflverse.releases, nflverse.nflverse_snapshot],
+        asset_checks=[nflverse.snapshot_holds_current_releases],
+        jobs=[nflverse.ingest_job],
+        schedules=[ingest_schedule],
+        sensors=[],
+    )

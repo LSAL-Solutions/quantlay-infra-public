@@ -1,0 +1,37 @@
+# spark1's end of the direct spark1↔spark3 link (port 0, enp1s0f0np0 ↔ spark3 enp1s0f1np1).
+#
+# Addressing: the node IP itself (10.10.12.1/32) on the link and the peer's node IP routed over
+# the interface. nmstate routes carry no source address, so this is the native form of the netplan
+# file's `from: 10.10.12.1`: traffic to spark3 keeps the node IP as source, so nothing in the
+# cluster (etcd peers, flannel, NetworkPolicies, the host firewall) ever sees a new address.
+# The /32 to 10.10.13.2 beats the existing 10.10.13.0/30-via-spark2 route by prefix length; when
+# the link loses carrier NetworkManager withdraws it and the via-spark2 path carries on.
+# nmstate's probes (API server reachable, default gateway) roll the change back if it breaks the
+# node; the policy then shows Failing on its enactment (visible in the console's node readings).
+apiVersion: nmstate.io/v1
+kind: NodeNetworkConfigurationPolicy
+metadata:
+  name: spark1-cx7-triangle
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: spark1
+  desiredState:
+    interfaces:
+      - name: enp1s0f0np0
+        type: ethernet
+        state: up
+        mtu: 9000
+        ipv4:
+          enabled: true
+          dhcp: false
+          address:
+            - ip: 10.10.12.1
+              prefix-length: 32
+        ipv6:
+          enabled: false
+    routes:
+      config:
+        - destination: 10.10.13.2/32
+          next-hop-interface: enp1s0f0np0
+          metric: 100
+          table-id: 254

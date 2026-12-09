@@ -1,0 +1,77 @@
+# Builds the images under images/ with the shared BuildKit (platform/buildkit) and pushes each to
+# registry.local:5000/<directory>:<commit>. The job summary gives the digest to pin in the manifest that uses it.
+# It runs on a pull request that changes an image, so the image exists before the manifest pinning it merges, and
+# by hand (Actions → images → Run workflow, naming the directory). Runner: ARC scale set "quantlay-infra", which
+# reaches buildkitd through BUILDKIT_HOST (platform/arc/runner-quantlay-infra.values.yaml).
+name: images
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["images/**"]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Directory under images/, such as vllm-b12x"
+        required: true
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BUILDKIT: v0.25.1
+  BUILDKIT_SHA256: b7ad3db5e886ef40a28974dc94217666054c147bd0e06e5f71420210c4b72fba   # buildkit-v0.25.1.linux-arm64.tar.gz
+  REGISTRY: registry.local:5000
+
+jobs:
+  build:
+    runs-on: quantlay-infra
+    timeout-minutes: 120   # a vLLM base image is about 20 GB to pull and push
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: buildctl (pinned, checksummed)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o buildkit.tgz "https://github.com/moby/buildkit/releases/download/${BUILDKIT}/buildkit-${BUILDKIT}.linux-arm64.tar.gz"
+          echo "${BUILDKIT_SHA256}  buildkit.tgz" | sha256sum -c -
+          tar -xzf buildkit.tgz bin/buildctl
+      - name: Images to build
+        id: which
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.image }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            dirs="$REQUESTED"
+          else
+            dirs=$(git diff --name-only "origin/${BASE}...HEAD" -- images/ | cut -d/ -f2 | sort -u)
+          fi
+          for dir in $dirs; do
+            if ! printf '%s' "$dir" | grep -Eq '^[a-z0-9][a-z0-9-]*$' || [ ! -f "images/$dir/Dockerfile" ]; then
+              echo "images/$dir/Dockerfile does not exist" >&2; exit 1
+            fi
+          done
+          echo "dirs=$(echo $dirs)" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        env:
+          DIRS: ${{ steps.which.outputs.dirs }}
+          TAG: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "| image | pin this |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          for dir in $DIRS; do
+            "$RUNNER_TEMP/bin/buildctl" build --frontend dockerfile.v0 \
+              --local context="images/$dir" --local dockerfile="images/$dir" \
+              --output "type=image,name=${REGISTRY}/${dir}:${TAG},push=true,registry.insecure=true" \
+              --metadata-file "$RUNNER_TEMP/$dir.json"
+            digest=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['containerimage.digest'])" "$RUNNER_TEMP/$dir.json")
+            echo "built ${REGISTRY}/${dir}@${digest}"
+            echo "| images/$dir | \`${REGISTRY}/${dir}@${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done

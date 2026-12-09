@@ -1,0 +1,56 @@
+# The deploy stage (ci/deploy_stage.py). The agent server's image and its settings land in main apart (CI promotes the
+# image; people merge the settings), and Flux applies whichever lands. Settings that name what only a newer image has
+# would stop the server, every agent with it, until that image arrived. So each open pull request that changes
+# platform/agent-harness carries the status deploy/agent-server: the server's own check (`python -m ap_server --check`,
+# run in the image main pins, through the shared buildkitd: ci/deploy_check.py) over the settings it would deploy. It
+# is checked again on each push to main there (an image promotion is one) and every 15 minutes, so it turns green when
+# the image it needs lands. Label a pull request deploy-when-ready and the stage merges it then, once validate passed:
+# merge the code, label the settings, and they deploy right after the image does. The other half, an image that needs
+# settings main doesn't give yet, waits where it's promoted (agent-protocol ci/fits_infra.py).
+# Runners: ARC scale set "quantlay-infra" (BUILDKIT_HOST, registry.local).
+name: deploy
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+    paths: ["platform/agent-harness/**", "ci/deploy_check.py", "ci/deploy_stage.py", ".github/workflows/deploy.yml"]
+  workflow_run:                    # validate finished on a pull request: one labelled may be ready now
+    workflows: [validate]
+    types: [completed]
+  schedule:
+    - cron: "7,22,37,52 * * * *"   # every 15 minutes, between agent-protocol's own ticks
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-stage
+  cancel-in-progress: false
+
+permissions:
+  contents: write        # merge a pull request that is ready
+  pull-requests: write
+  statuses: write        # deploy/agent-server on each pull request's head
+  checks: read           # whether validate passed
+
+jobs:
+  stage:
+    runs-on: quantlay-infra
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # merges each pull request into main in a worktree of its own
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PyYAML
+        run: python -m pip install --disable-pip-version-check -q PyYAML==6.0.3
+      # kustomize and buildctl are fetched when a pull request needs checking, at the versions and checksums the
+      # validate and images workflows pin.
+      - name: Stage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python ci/deploy_stage.py ${PR:+--pr "$PR"}

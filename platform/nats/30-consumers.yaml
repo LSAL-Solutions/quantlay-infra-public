@@ -1,0 +1,31 @@
+# infra reads its secrets from OpenBao like every namespace: the NATS auth include (bcrypt hashes,
+# rendered by credentials.sh into kv/platform/ops/nats/auth-conf) becomes Secret nats-auth here.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: secrets-reader, namespace: infra }
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: { name: openbao, namespace: infra }
+spec:
+  provider:
+    vault:
+      server: http://openbao.shared-services.svc.cluster.local:8200
+      path: kv
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: infra
+          serviceAccountRef: { name: secrets-reader }
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: nats-auth, namespace: infra }
+spec:
+  refreshInterval: 5m
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: nats-auth, creationPolicy: Owner }
+  data:
+    - secretKey: auth.conf
+      remoteRef: { key: platform/ops/nats/auth-conf, property: auth.conf }

@@ -1,0 +1,6 @@
+# The ML workspace: namespace, policies, secrets, Postgres (+ dumps), Dagster (HelmRelease), the producer
+# volume. The code locations come from apps/quantmodel (code-location.template.yaml is the contract;
+# the seed Job template is the owner's one-time step).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [00-namespace.yaml, 10-networkpolicies.yaml, 20-secrets.yaml, 22-tensorlens-writer-secrets.yaml, 23-tensorlens-publisher-network.yaml, 24-hypervolume-backend-secrets.yaml, 25-hypervolume-backend-network.yaml, 26-pipeline-secrets.yaml, 27-pipeline-network.yaml, 30-postgres.yaml, 31-postgres-dump.yaml, 40-dagster.yaml, 45-producer-work.yaml]

@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - networkpolicies.yaml
+  - secrets.yaml
+  - cloudflared.yaml
+  - ../../apps/quantlay/overlays/lab
+  - ../../apps/quantmodel/overlays/lab      # the ML workspace's quantmodel-lab code location (namespace ml)
+  - ../../apps/quantmodel-live/overlays/lab  # the hypervolume engine's live consumer (namespace ml)
+  - ../../apps/tensorstore/overlays/lab     # the tensor store (namespace ml): populations as zarr v3, read over HTTP
+  - ../../apps/tensorlens/overlays/lab      # TensorLens lifecycle and candidate serving in ML; Spark1/Spark2 only
+  - ../../apps/nflverse-inputs/overlays/lab # additive input-only bridge; ownership switches after qualification

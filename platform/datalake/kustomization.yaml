@@ -1,0 +1,5 @@
+# The data lake: namespace, policies, secrets, Garage (2 nodes, RF 2) and the poller's state volume.
+# Imperative steps (node peering, layout, buckets, keys, OpenBao key copies): bootstrap.sh.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [00-namespace.yaml, 10-networkpolicies.yaml, 20-secrets.yaml, 30-garage.yaml, 40-odds-state.yaml]

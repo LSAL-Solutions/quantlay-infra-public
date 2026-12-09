@@ -1,0 +1,73 @@
+# node-exporter on every node on :9101 (9100 is taken on spark2 by the Dart tooling): MemAvailable is
+# the estate's own reset risk (unified memory).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: quantlay-ops
+  labels:
+    app.kubernetes.io/name: node-exporter
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-exporter
+    spec:
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      tolerations:
+        - operator: Exists
+        # spark2 carries quantlay.world/no-workloads=true:NoSchedule (k3s-ha/spark2-no-workloads): the
+        # exporter still runs there on purpose; watching the node is not deploying to it.
+        - { key: quantlay.world/no-workloads, operator: Exists, effect: NoSchedule }
+      securityContext:
+        runAsUser: 65534
+        runAsNonRoot: true
+      containers:
+        - name: node-exporter
+          image: registry.local:5000/prometheus/node-exporter@sha256:608e1c9432b358f093a304db957a13d2cff1d6dd7492d50e07f63fb4c4a6afd7   # v1.10.2: the 1.8 filesystem collector choked on Ubuntu's snapd mount namespaces ("malformed mount point information") and node_filesystem_* never reached Prometheus
+          args:
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            - --path.rootfs=/host/root
+            - --web.listen-address=:9101
+            - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker|var/lib/kubelet|var/lib/rancher)($|/)
+            - --collector.hwmon
+            - --collector.thermal_zone
+          ports:
+            - containerPort: 9101
+              hostPort: 9101
+              name: metrics
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: root
+              mountPath: /host/root
+              readOnly: true
+              mountPropagation: HostToContainer
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: root
+          hostPath:
+            path: /

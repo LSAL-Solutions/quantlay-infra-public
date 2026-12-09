@@ -1,0 +1,7 @@
+# Turns the operator on: it deploys the handler DaemonSet (hostNetwork, talks to NetworkManager
+# over D-Bus) and the webhook. spark2 carries the no-workloads taint and no toleration is added, so
+# no handler runs there and no policy can touch its network.
+apiVersion: nmstate.io/v1
+kind: NMState
+metadata:
+  name: nmstate

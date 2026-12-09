@@ -1,0 +1,111 @@
+# Reuse the existing Spark2 NVMe-backed NFS service over CX7. PV capacity is descriptive, not a filesystem quota.
+# The small single-writer SQLite journal uses the existing NVMe-backed block class, not NFS.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tensorlens-ml-sources
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  capacity:
+    storage: 500Gi
+  accessModes:
+  - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ''
+  mountOptions:
+  - nfsvers=4.2
+  - proto=tcp
+  - hard
+  - timeo=100
+  - retrans=2
+  - nosuid
+  - nodev
+  nfs:
+    server: 10.10.12.2
+    path: /home/leoc619/quantmodel-data
+    readOnly: true
+  claimRef:
+    namespace: ml
+    name: tensorlens-ml-sources
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tensorlens-ml-sources
+  namespace: ml
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  accessModes:
+  - ReadOnlyMany
+  storageClassName: ''
+  volumeName: tensorlens-ml-sources
+  resources:
+    requests:
+      storage: 500Gi
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tensorlens-ml-artifacts
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  capacity:
+    storage: 500Gi
+  accessModes:
+  - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ''
+  mountOptions:
+  - nfsvers=4.1
+  - proto=tcp
+  - hard
+  - timeo=100
+  - retrans=2
+  - nosuid
+  - nodev
+  nfs:
+    server: 10.10.12.2
+    path: /srv/nfs/tensorlens/artifacts
+    readOnly: false
+  claimRef:
+    namespace: ml
+    name: tensorlens-ml-artifacts
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tensorlens-ml-artifacts
+  namespace: ml
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  accessModes:
+  - ReadWriteMany
+  storageClassName: ''
+  volumeName: tensorlens-ml-artifacts
+  resources:
+    requests:
+      storage: 500Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tensorlens-ml-state
+  namespace: ml
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 5Gi

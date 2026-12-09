@@ -1,0 +1,43 @@
+# agentgateway v1.6.0 (2026-10-02), the Gateway API controller: it reconciles GatewayClass `agentgateway` and
+# runs one proxy Deployment per Gateway. Chosen for the agent server: a conformant Gateway API implementation that
+# also speaks the agent protocols (A2A, MCP) and fronts model servers, so the harness's agents, MCP servers and
+# arms can sit behind the same Gateway later. v1.6.0 wants the Gateway API v1.6 CRDs
+# (gateway-api-standard-v1.6.3.yaml); its own CRDs are agentgateway-crds-v1.6.0.yaml, applied by this Kustomization
+# before anything else (Flux applies CRDs first), so the Gateway below never waits on a Helm install.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: { name: agentgateway, namespace: agentgateway-system }
+spec:
+  type: oci
+  interval: 12h
+  url: oci://cr.agentgateway.dev/charts
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: { name: agentgateway, namespace: agentgateway-system }
+spec:
+  interval: 10m
+  timeout: 10m
+  chart:
+    spec:
+      chart: agentgateway
+      version: v1.6.0
+      sourceRef: { kind: HelmRepository, name: agentgateway }
+      interval: 12h
+  install: { remediation: { retries: 3 } }
+  upgrade: { remediation: { retries: 3 } }
+  values:
+    image:
+      registry: registry.local:5000/agentgateway      # both images mirrored first (IMAGES.md)
+    controller:
+      image:
+        tag: v1.6.0@sha256:d84259a7e2d87f8f39bae385d4b032d823c0a4450aecb32e0e31e2258449645b
+    # the proxies' image: pinned per Gateway by digest (AgentgatewayParameters in 20-platform-gateway.yaml)
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile: { type: RuntimeDefault }        # the chart sets the rest of `restricted` itself
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 512Mi }
+    rbac:
+      gatewayNamespaces: [platform-gateway]           # the controller writes only where Gateways live

@@ -1,0 +1,33 @@
+# Repo-scoped scale set 'quantmodel' for https://github.com/LSAL-Solutions/quantmodel.
+# Runner label = the set name. Model tests run on Spark1/Spark2 only; image
+# builds use the dedicated tensorlens-buildkit (no docker-in-docker).
+#   helm upgrade --install quantmodel oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+#     --version 0.14.1 -n arc-runners -f platform/arc/runner-quantmodel.values.yaml
+githubConfigUrl: https://github.com/LSAL-Solutions/quantmodel
+githubConfigSecret: arc-github-app-lsal
+runnerScaleSetName: quantmodel
+minRunners: 0
+maxRunners: 2
+# no containerMode (no dind, no kubernetes mode): builds go to the dedicated builder
+template:
+  spec:
+    hostAliases:                                   # registry.local for buildctl pushes and image references
+      - ip: 10.43.242.230
+        hostnames: [registry.local]
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+    containers:
+      - name: runner
+        image: registry.local:5000/ci/quantmodel-runner@sha256:b64e4e58829051626eae3baaaa4b8f0af7ee257ea9368a9f9a2069f672a83c6c   # quantmodel runner-image.yml (development 56e00a5a): lock pins SQLAlchemy 2.0.54 like dagster-k8s 1.13.25
+        command: ["/home/runner/run.sh"]
+        env:
+          - { name: BUILDKIT_HOST, value: tcp://tensorlens-buildkit.arc-runners.svc.cluster.local:1234 }
+        envFrom:
+          - secretRef: { name: quantlay-ci-app }      # QUANTLAY_CI_APP_ID / QUANTLAY_CI_APP_KEY: ci/promote.py mints the quantlay-infra token
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { memory: 8Gi }

@@ -1,0 +1,30 @@
+# Internal only: the pod network, the service network and the three nodes' fabric addresses may
+# reach the arms; nothing from the LAN or the edge. Egress is the cluster's private DNS and the
+# cluster networks (the arms run HF_HUB_OFFLINE=1 and never need the internet).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internal-only
+  namespace: llm
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.42.0.0/16 }     # pods (and node-originated traffic over cni0/flannel)
+        - ipBlock: { cidr: 10.43.0.0/16 }     # services
+        - ipBlock: { cidr: 10.10.12.0/30 }    # fabric spark1-spark2
+        - ipBlock: { cidr: 10.10.13.0/30 }    # fabric spark2-spark3
+        - ipBlock: { cidr: 10.10.14.0/30 }    # fabric spark1-spark3 (when the DAC arrives)
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock: { cidr: 10.42.0.0/16 }
+        - ipBlock: { cidr: 10.43.0.0/16 }

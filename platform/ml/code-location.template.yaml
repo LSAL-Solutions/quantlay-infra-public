@@ -1,0 +1,95 @@
+# A Dagster code location for quantmodel (the app session's manifest lives in apps/quantmodel; this is the
+# contract). One per env: quantmodel-lab (image from development) and quantmodel-prod (from main), both in
+# this namespace, each a gRPC server the control plane calls (workspace.servers in 40-dagster.yaml).
+#
+# What a location pod must carry:
+# - the quantmodel image (kustomize `images:` pins the digest; the CI promotes it like web);
+# - `dagster api grpc -h 0.0.0.0 -p 3030 -m src.orchestration`;
+# - DAGSTER_CURRENT_IMAGE = the same image reference (the launcher runs this image for every run of the
+#   location; a kustomize `replacements` entry copies the container image into it — see the bottom);
+# - DAGSTER_PG_PASSWORD from Secret dagster-postgres, envFrom ConfigMap dagster-pipeline-env (DAGSTER_HOME,
+#   the run namespace, the run env ConfigMap);
+# - DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT: the run pods' k8s config for THIS location — the producer volume
+#   (claim producer-work-s2 for lab, producer-work-prod-s2 for prod: separate working sets, both on spark2)
+#   on the absolute paths the code reads, the pool tag defaults, env such as the NATS account; merged over
+#   the launcher's runK8sConfig (runtime class nvidia, node spark2 with its no-workloads toleration, 48/56 Gi);
+# - labels app.kubernetes.io/component=code-location (the network policies key on it), app.kubernetes.io/name=<location>;
+# - the gRPC health check as readiness.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantmodel-lab                               # must equal workspace.servers[].host
+  namespace: ml
+  labels: { app.kubernetes.io/name: quantmodel-lab, app.kubernetes.io/component: code-location, app.kubernetes.io/part-of: dagster }
+spec:
+  selector: { app.kubernetes.io/name: quantmodel-lab }
+  ports: [{ name: grpc, port: 3030, targetPort: grpc }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantmodel-lab
+  namespace: ml
+  labels: { app.kubernetes.io/name: quantmodel-lab, app.kubernetes.io/component: code-location, app.kubernetes.io/part-of: dagster, quantlay.world/env: lab }
+  annotations: { quantlay.world/git-repo: LSAL-Solutions/quantmodel }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantmodel-lab } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantmodel-lab, app.kubernetes.io/component: code-location, app.kubernetes.io/part-of: dagster, quantlay.world/env: lab }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: code
+          image: registry.local:5000/quantmodel/quantmodel
+          command: [dagster, api, grpc, -h, "0.0.0.0", -p, "3030", -m, src.orchestration]
+          env:
+            - { name: DAGSTER_CURRENT_IMAGE, value: registry.local:5000/quantmodel/quantmodel }   # kustomize replacement copies the pinned image here
+            - name: DAGSTER_PG_PASSWORD
+              valueFrom: { secretKeyRef: { name: dagster-postgres, key: postgresql-password } }
+            - { name: QUANTLAY_ENV, value: lab }
+            - name: DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT
+              value: |
+                {"k8s": {
+                  "namespace": "ml",
+                  "image_pull_policy": "IfNotPresent",
+                  "service_account_name": "dagster",
+                  "env_config_maps": ["dagster-pipeline-env"],
+                  "env_secrets": ["dagster-postgres"],
+                  "run_k8s_config": {
+                    "pod_spec_config": {
+                      "volumes": [{"name": "work", "persistent_volume_claim": {"claim_name": "producer-work-s2"}}]
+                    },
+                    "container_config": {
+                      "env": [{"name": "QUANTLAY_ENV", "value": "lab"}],
+                      "volume_mounts": [
+                        {"name": "work", "mount_path": "/home/leoc619/quantmodel-data", "sub_path": "quantmodel-data"},
+                        {"name": "work", "mount_path": "/home/leoc619/nfl_data", "sub_path": "nfl_data"},
+                        {"name": "work", "mount_path": "/home/leoc619/quantmodel/output", "sub_path": "output"},
+                        {"name": "work", "mount_path": "/home/leoc619/quantlay_bus", "sub_path": "quantlay_bus"}
+                      ]
+                    }
+                  }
+                }}
+          envFrom:
+            - configMapRef: { name: dagster-pipeline-env }
+          ports: [{ name: grpc, containerPort: 3030 }]
+          readinessProbe: { exec: { command: [dagster, api, grpc-health-check, -p, "3030"] }, periodSeconds: 20, timeoutSeconds: 10 }
+          resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+# --- in the overlay's kustomization.yaml, so DAGSTER_CURRENT_IMAGE follows the pinned digest:
+# images:
+#   - name: registry.local:5000/quantmodel/quantmodel
+#     digest: sha256:…        # the CI writes this
+# replacements:
+#   - source: { kind: Deployment, name: quantmodel-lab, fieldPath: spec.template.spec.containers.[name=code].image }
+#     targets:
+#       - select: { kind: Deployment, name: quantmodel-lab }
+#         fieldPaths: [spec.template.spec.containers.[name=code].env.[name=DAGSTER_CURRENT_IMAGE].value]

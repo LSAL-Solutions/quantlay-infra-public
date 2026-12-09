@@ -1,0 +1,40 @@
+# Once, for a new database: provisional and official outcomes for every final of the season so far (quantlay backend
+# README: `quantlay-worker backfill`, as the outcome worker's login). The reference worker loads the season's league at
+# its start; until it has, this fails and the Job tries again. Idempotent: a new image re-runs it (force) and it only
+# fills what's missing.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: quantlay-backend-backfill
+  labels: { app.kubernetes.io/name: quantlay-backend-backfill, app.kubernetes.io/component: backend }
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+    quantlay.world/manifest: apps/quantlay-backend/base/backfill.yaml
+spec:
+  backoffLimit: 8   # until the reference worker has loaded the season (it fails before)
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-backfill, app.kubernetes.io/component: backend }
+    spec:
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: backfill
+          image: registry.local:5000/quantlay/backend
+          args: [backfill]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: outcome } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }

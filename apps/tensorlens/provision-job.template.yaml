@@ -1,0 +1,89 @@
+# One explicit, idempotent resource provisioning job; fill the pinned image before applying.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tensorlens-ml-provision-v1
+  namespace: ml
+  labels:
+    app.kubernetes.io/part-of: tensorlens
+    quantlay.world/env: lab
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: tensorlens
+        quantlay.world/env: lab
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - spark1
+                - spark2
+      tolerations:
+      - key: quantlay.world/no-workloads
+        operator: Equal
+        value: 'true'
+        effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: provision
+        image: REPLACE_IMAGE
+        command:
+        - /opt/tensorlens/bin/python
+        - -m
+        - src.tensorlens_ml.provision
+        - --worker
+        - ml-v1
+        - --apply
+        env:
+        - name: NATS_URL
+          valueFrom:
+            secretKeyRef:
+              name: nats-live-writer-lab
+              key: url
+        - name: NATS_USER
+          valueFrom:
+            secretKeyRef:
+              name: nats-live-writer-lab
+              key: user
+        - name: NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nats-live-writer-lab
+              key: password
+        - name: QUANTLAY_ENV
+          value: lab
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi

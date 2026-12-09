@@ -1,0 +1,146 @@
+# Prod's cells serve the app shell; the app reads its data from the rewritten backend (/backend/: PostgREST and
+# Realtime; /api/: accounts and tickets). The old data backend and the report datastore are retired: their routes
+# answer 410.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quantlay-web-nginx
+  namespace: quantlay
+data:
+  default.conf: |
+    # sha-named files are immutable; everything else is a pointer the browser re-checks.
+    map $uri $published_cache {
+      "~[a-f0-9]{64}" "public, max-age=31536000, immutable";
+      default "no-cache";
+    }
+    # The build stamps what changes between releases (quantlay ci/web/package.py): a/<assets digest>/ and
+    # ck/<engine revision>/ (the engine's assetBase and canvasKitBaseUrl), and ?v=<12 hex> on the app's code, its parts
+    # and the renderer scripts. A stamped URL's bytes never change: immutable. Everything else is rechecked.
+    map $request_uri $app_cache {
+      "~^/(a|ck)/" "public, max-age=31536000, immutable";
+      "~[?&]v=[a-f0-9]{12}(&|$)" "public, max-age=31536000, immutable";
+      default "no-cache";
+    }
+    # WebSocket upgrades for Realtime (/backend/realtime/v1/): "upgrade" when the client asks, else a plain close.
+    map $http_upgrade $connection_upgrade {
+      default upgrade;
+      "" close;
+    }
+    server {
+      listen 80;
+      listen 8080;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+      charset utf-8;
+      client_max_body_size 64k;
+      resolver 10.43.0.10 valid=30s ipv6=off;
+      set $backend_rest http://quantlay-backend-rest.quantlay.svc.cluster.local:3000;          # the backend (apps/quantlay-backend)
+      set $backend_realtime http://quantlay-backend-realtime.quantlay.svc.cluster.local:4000;
+      set $backend_accounts http://quantlay-backend-accounts.quantlay.svc.cluster.local:8080;
+      set $backend_tickets http://quantlay-backend-tickets.quantlay.svc.cluster.local:8080;
+
+      location = /healthz { access_log off; return 200 "ok\n"; }
+      # Ready = nginx serves the app shell; the data comes from the backend through the app.
+      location = /readyz {
+        access_log off;
+        add_header Cache-Control "no-store" always;
+        return 200 "ready\n";
+      }
+      location = /mirror/status {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        return 200 '{"source":"none","mirror":false}';
+      }
+      # The old data backend (the data service, the feed, the sealer, live-sync, the odds poller) was sunset
+      # 2026-10-12 for the rewrite on this datastore (owner): its roots answer 410, never the app shell.
+      location ~ ^/(current_week|current_forecasts|run_completion_v1|live|live_replay|odds|feed)/ {
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        return 410 '{"error":"DATA_SERVICE_RETIRED"}';
+      }
+      # The report datastore (/rest/v1/, /realtime/v1/) retired once the app and the engines moved to the backend.
+      location ~ ^/(rest|realtime)/v1/ {
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        return 410 '{"error":"REPORTS_DATASTORE_RETIRED"}';
+      }
+      # The backend (apps/quantlay-backend): its data API and Realtime under /backend/, where the app's supabase_flutter
+      # client finds them when its URL is <origin>/backend (PostgREST at /backend/rest/v1/, read-only api views as anon
+      # or the reader's Auth0 token; Realtime's socket at /backend/realtime/v1/websocket, tenant quantlay).
+      location ^~ /backend/rest/v1/ {
+        rewrite ^/backend/rest/v1/(.*)$ /$1 break;
+        proxy_pass $backend_rest;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 15s;
+        add_header Cache-Control "no-cache" always;
+      }
+      location ^~ /backend/realtime/v1/ {
+        rewrite ^/backend/realtime/v1/(.*)$ /socket/$1 break;
+        proxy_pass $backend_realtime;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host quantlay.realtime;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        add_header Cache-Control "no-store" always;
+      }
+      # The ticket reader (a slip's photo → its legs bound to markets): an image of up to 8 MB.
+      location ^~ /api/tickets/ {
+        proxy_pass $backend_tickets;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $http_cf_connecting_ip;
+        client_max_body_size 12m;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 180s;
+        add_header Cache-Control "no-store" always;
+      }
+      # The account service, as the sunset session service answered it (quantlay docs/backend/session-service.md):
+      # sign-in (Auth0), the Season Pass (Stripe), free questions, the Desk's streamed answers and the mic.
+      location ^~ /api/ {
+        proxy_pass $backend_accounts;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $http_cf_connecting_ip;
+        client_max_body_size 14m;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 600s;
+        proxy_buffering off;
+        add_header Cache-Control "no-store" always;
+      }
+      # Retired scenario API and saved runtime paths.
+      location /scenario-api/ {
+        add_header Cache-Control "no-store" always;
+        return 410 "scenario service retired\n";
+      }
+      location /runtime/ {
+        add_header Cache-Control "no-store" always;
+        return 410 "scenario service retired\n";
+      }
+      # The Flutter bootstrap and service worker decide which build a browser runs.
+      location = /flutter_bootstrap.js { add_header Cache-Control "no-store" always; }
+      location = /flutter_service_worker.js { add_header Cache-Control "no-store" always; }
+      location = /version.json { add_header Cache-Control "no-store" always; }
+      # The app's own files (its assets, also under a stamped a/<digest>/): one that isn't there is a 404, never the
+      # app shell, so the app reads a missing file as missing rather than as HTML.
+      location ~ ^/(a/[^/]+/)?assets/ {
+        try_files $uri =404;
+        add_header Cache-Control $app_cache always;
+      }
+      location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control $app_cache always;
+      }
+    }

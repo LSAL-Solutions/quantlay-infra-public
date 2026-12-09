@@ -1,0 +1,116 @@
+# Pinned ClusterIPs so consumers (the chat gateway on spark2, the ops watcher, Prometheus) can
+# address the arms without DNS: 10.43.1.20 omni :8600 (Super B since 2026-11-24), 10.43.1.21 lightning :8601 (off),
+# 10.43.1.23 super, 10.43.1.27 super-b :8603
+# :8602, 10.43.1.25 embed :8604 (embeddings for the harness's search, not a chat arm), 10.43.1.28 rerank :8605 (the
+# harness's cross-encoder reranker, not a chat arm). Qwen (10.43.1.24 :8603) was dropped 2026-10-12.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-omni
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-omni, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: omni }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.20
+  # Omni is off (2026-11-24): its address answers from Super B's leader, which also serves the name
+  # nemotron-3-nano-omni, so Omni's callers keep working unchanged (33-vllm-super-b.yaml)
+  selector: { app.kubernetes.io/name: vllm-super-b, quantlay.world/rank: leader }
+  ports:
+    - { name: http, port: 8600, targetPort: 8603 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-lightning
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-lightning, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: lightning }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.21
+  selector: { app.kubernetes.io/name: vllm-lightning }
+  ports:
+    - { name: http, port: 8601, targetPort: 8601 }
+---
+# The role alias: chat.llm.internal is whichever arm answers readers' chat today (Super B since 2026-11-24; was omni).
+# Moving chat to another arm is this selector, not a client change.
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat
+  namespace: llm
+  labels: { app.kubernetes.io/name: chat, app.kubernetes.io/part-of: quantlay-models, quantlay.world/role: chat }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.22
+  selector: { app.kubernetes.io/name: vllm-super-b, quantlay.world/rank: leader }   # Omni's successor (2026-11-24)
+  ports:
+    - { name: http, port: 8600, targetPort: 8603 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-super
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-super, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: super }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.23
+  selector: { app.kubernetes.io/name: vllm-super }
+  ports:
+    - { name: http, port: 8602, targetPort: 8602 }
+---
+# Super B (33-vllm-super-b.yaml): the second Super, split across spark1 and spark2; the leader serves on 8603 (the host
+# network). 10.43.1.27: 10.43.1.24 is still held by the orphan vllm-qwen Service in the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-super-b
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-super-b, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: super-b }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.27
+  selector: { app.kubernetes.io/name: vllm-super-b, quantlay.world/rank: leader }
+  ports:
+    - { name: http, port: 8603, targetPort: 8603 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-embed
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-embed, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: embed }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.25
+  selector: { app.kubernetes.io/name: vllm-embed }
+  ports:
+    - { name: http, port: 8604, targetPort: 8604 }
+---
+# The reranker (36-vllm-rerank.yaml): vllm-rerank.llm.internal:8605, POST /rerank. 10.43.1.28: the next free address
+# (10.43.1.27 is Super B, 10.43.1.30 and .31 are the harness's).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-rerank
+  namespace: llm
+  labels: { app.kubernetes.io/name: vllm-rerank, app.kubernetes.io/part-of: quantlay-models, quantlay.world/arm: rerank }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.28
+  selector: { app.kubernetes.io/name: vllm-rerank }
+  ports:
+    - { name: http, port: 8605, targetPort: 8605 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: video-ltx
+  namespace: llm
+  labels: { app.kubernetes.io/name: video-ltx, app.kubernetes.io/part-of: quantlay-models }
+spec:
+  type: ClusterIP
+  clusterIP: 10.43.1.26
+  selector: { app.kubernetes.io/name: video-ltx }
+  ports:
+    - { name: http, port: 8188, targetPort: 8188 }

@@ -1,0 +1,20 @@
+# spark1: the third fabric link (port 0, enp1s0f0np0) straight to spark3 (10.10.14.0/30).
+# Install as /etc/netplan/51-cx7-triangle.yaml once the DAC is cabled; then
+#   sudo netplan generate && sudo netplan apply
+# Routes to spark3's node IP prefer the direct link (metric 100); the path through spark2 stays
+# as backup at metric 200 (edit 50-cx7-fabric.yaml's route metric to 200); never WiFi (owner 2026-10-08).
+# `from:` pins the source to the node IP the certificates carry.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    enp1s0f0np0:
+      optional: true
+      ignore-carrier: true
+      mtu: 9000
+      addresses: [10.10.14.1/30]
+      routes:
+        - to: 10.10.13.2/32
+          via: 10.10.14.2
+          from: 10.10.12.1
+          metric: 100

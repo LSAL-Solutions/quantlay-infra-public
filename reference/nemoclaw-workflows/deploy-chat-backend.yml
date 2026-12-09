@@ -1,0 +1,86 @@
+name: Deploy chat-backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/chat-backend/**'
+      - 'packages/tools-schema/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/deploy-chat-backend.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-chat-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: nemoclaw
+    # Cross-workflow mutex on spark1's git working tree.
+    concurrency:
+      group: spark1-build
+      cancel-in-progress: false
+    env:
+      BUILD_HOST: 192.168.4.86
+      SOURCE_DIR: /home/leoc619/nemoclaw
+      IMAGE_NAME: nemoclaw/chat-backend
+      DOCKERFILE: apps/chat-backend/Dockerfile
+      BUILD_CONTEXT: .
+      DEPLOY_NAMESPACE: apps
+      DEPLOY_NAME: chat-backend
+      CONTAINER_NAME: backend
+      HEALTH_PORT: "8095"
+      HEALTH_PATH: /healthz
+    steps:
+      - name: Install kubectl
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/bin"
+          curl -fsSL "https://dl.k8s.io/release/v1.34.6/bin/linux/arm64/kubectl" -o "$HOME/bin/kubectl"
+          chmod +x "$HOME/bin/kubectl"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Sync source on build host
+        run: |
+          set -euo pipefail
+          ssh -i /home/runner/.ssh/id_ed25519 \
+              -o UserKnownHostsFile=/home/runner/.ssh/known_hosts \
+              -o StrictHostKeyChecking=yes \
+              leoc619@"$BUILD_HOST" \
+              "cd $SOURCE_DIR && git fetch origin main && git reset --hard origin/main && git log -1 --oneline"
+
+      - name: Build + push to in-cluster registry
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA::7}"
+          REGISTRY_TAG="registry.local:5000/${IMAGE_NAME}:${TAG}"
+          PUSH_TAG="localhost:30500/${IMAGE_NAME}:${TAG}"
+          ssh -i /home/runner/.ssh/id_ed25519 \
+              -o UserKnownHostsFile=/home/runner/.ssh/known_hosts \
+              -o StrictHostKeyChecking=yes \
+              leoc619@"$BUILD_HOST" \
+              "cd $SOURCE_DIR && \
+               docker build -t '$REGISTRY_TAG' -f '$DOCKERFILE' '$BUILD_CONTEXT' && \
+               docker tag '$REGISTRY_TAG' '$PUSH_TAG' && \
+               docker push '$PUSH_TAG' && \
+               echo 'pushed $REGISTRY_TAG'"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "IMAGE_REF=$REGISTRY_TAG" >> "$GITHUB_ENV"
+
+      - name: Roll Deployment
+        run: |
+          set -euo pipefail
+          kubectl -n "$DEPLOY_NAMESPACE" set image \
+            deploy/"$DEPLOY_NAME" "$CONTAINER_NAME=$IMAGE_REF"
+          kubectl -n "$DEPLOY_NAMESPACE" rollout status \
+            deploy/"$DEPLOY_NAME" --timeout=300s
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          POD=$(kubectl -n "$DEPLOY_NAMESPACE" get pod -l app="$DEPLOY_NAME" \
+                  -o jsonpath='{.items[0].metadata.name}')
+          kubectl -n "$DEPLOY_NAMESPACE" exec "$POD" -- \
+            sh -c "wget -qO- http://localhost:${HEALTH_PORT}${HEALTH_PATH}" || true
+          echo "Deployed chat-backend $TAG"

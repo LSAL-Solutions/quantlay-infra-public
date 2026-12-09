@@ -1,0 +1,17 @@
+# Completion-driven ready events keep the existing tenant-authenticated
+# POST /events API. Both namespace AND pod identity must match.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quantlay-research-completions
+  namespace: agent-harness
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: agent-server}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [quantlay-lab, quantlay]}
+          podSelector: {matchLabels: {app.kubernetes.io/name: quantlay-data}}
+      ports: [{protocol: TCP, port: 2026}]

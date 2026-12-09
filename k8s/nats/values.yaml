@@ -1,0 +1,68 @@
+# NATS with JetStream: the platform's event, pointer (KV) and object backbone (owner 2026-09-29: "do the
+# nats and linkerd first, then deploy"). Three servers, one per node (spark1-3), so JetStream's R3
+# streams keep quorum with any one node down. In the Linkerd mesh (mTLS between services); NATS speaks
+# first on a connection, so its ports are opaque to the proxy (no protocol detection).
+#
+#   helm upgrade --install nats nats/nats --version 2.15.0 -n infra -f values.yaml --wait
+# Clients reach it at nats://nats.infra.svc.cluster.local:4222.
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+  jetstream:
+    enabled: true
+    fileStore:
+      enabled: true
+      pvc:
+        enabled: true
+        size: 20Gi
+        storageClassName: local-path
+  monitor:
+    enabled: true
+
+service:
+  ports:
+    leafnodes:
+      enabled: false
+    websocket:
+      enabled: false
+    mqtt:
+      enabled: false
+  merge:
+    metadata:
+      annotations:
+        config.linkerd.io/opaque-ports: "4222"
+
+headlessService:
+  merge:
+    metadata:
+      annotations:
+        config.linkerd.io/opaque-ports: "4222,6222"
+
+podTemplate:
+  topologySpreadConstraints:
+    kubernetes.io/hostname:
+      maxSkew: 1
+      whenUnsatisfiable: DoNotSchedule
+  merge:
+    metadata:
+      annotations:
+        linkerd.io/inject: enabled
+        config.linkerd.io/opaque-ports: "4222,6222"
+
+container:
+  merge:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 2Gi
+
+natsBox:
+  enabled: true
+  podTemplate:
+    merge:
+      metadata:
+        annotations:
+          linkerd.io/inject: enabled

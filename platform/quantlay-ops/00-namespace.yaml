@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quantlay-ops
+  labels:
+    quantlay.world/env: shared                    # serves lab and prod alike
+    config.linkerd.io/admission-webhooks: disabled
+    quantlay.world/tier: ops
+    harness-console-access: "true"                # the console may call the harness's agent server (agent-harness :2026)

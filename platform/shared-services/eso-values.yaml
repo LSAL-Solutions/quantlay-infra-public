@@ -1,0 +1,33 @@
+# External Secrets Operator (chart external-secrets/external-secrets 2.11.0, app v2.11.0).
+# Projects OpenBao secrets into namespaces as ordinary Secrets: each consuming namespace gets a
+# SecretStore bound to its own ServiceAccount and OpenBao Kubernetes-auth role, so what a namespace
+# can read is exactly its policy. Images mirrored into registry.local (IMAGES.md).
+installCRDs: true
+replicaCount: 1
+leaderElect: false
+concurrent: 2
+image:
+  repository: registry.local:5000/external-secrets/external-secrets
+  tag: v2.11.0
+resources:
+  requests: { cpu: 50m, memory: 96Mi }
+  limits: { memory: 256Mi }
+nodeSelector: { kubernetes.io/hostname: spark3 }
+webhook:
+  replicaCount: 1
+  image:
+    repository: registry.local:5000/external-secrets/external-secrets
+    tag: v2.11.0
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 128Mi }
+  nodeSelector: { kubernetes.io/hostname: spark3 }
+certController:
+  replicaCount: 1
+  image:
+    repository: registry.local:5000/external-secrets/external-secrets
+    tag: v2.11.0
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 128Mi }
+  nodeSelector: { kubernetes.io/hostname: spark3 }

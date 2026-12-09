@@ -1,0 +1,45 @@
+# Prod's backend, in quantlay beside the prod cells (quantlay.world): prod's secrets and origins, PostgREST twice, more
+# room for the database and for sockets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: quantlay
+resources: [../../base]
+labels:
+  - pairs: { quantlay.world/env: prod }
+    includeTemplates: true
+patches:
+  - path: prod.yaml
+  - target: { kind: ExternalSecret, name: quantlay-backend-db }
+    patch: |
+      - { op: replace, path: /spec/dataFrom/0/extract/key, value: quantlay/prod/backend-db }
+      - { op: replace, path: /spec/data/0/remoteRef/key, value: quantlay/prod/reports-writer }
+      - { op: replace, path: /spec/data/1/remoteRef/key, value: quantlay/prod/tensorlens-writer }
+      - { op: replace, path: /spec/data/2/remoteRef/key, value: quantlay/prod/hypervolume-writer }
+  - target: { kind: ExternalSecret, name: quantlay-backend-logins }
+    patch: |
+      - { op: replace, path: /spec/dataFrom/0/extract/key, value: quantlay/prod/backend-db }
+  - target: { kind: ExternalSecret, name: quantlay-backend-account }
+    patch: |
+      - { op: replace, path: /spec/dataFrom/0/extract/key, value: quantlay/prod/backend-account }
+  - target: { kind: ExternalSecret, name: quantlay-backend-odds-feed }
+    patch: |
+      - { op: replace, path: /spec/dataFrom/0/extract/key, value: quantlay/prod/nats-sources-reader }
+  - target: { kind: ExternalSecret, name: quantlay-backend-research }
+    patch: |
+      - { op: replace, path: /spec/data/0/remoteRef/key, value: platform/ops/agent-keys/quantlay-research-prod }
+  - target: { kind: ExternalSecret, name: quantlay-backend-nats }
+    patch: |
+      - { op: replace, path: /spec/dataFrom/0/extract/key, value: quantlay/prod/nats-live-writer }
+  - target: { kind: NetworkPolicy, name: quantlay-backend-db }
+    patch: |
+      - { op: replace, path: /spec/ingress/0/from/2/podSelector/matchExpressions/1/values/0, value: prod }
+  - target: { kind: NetworkPolicy, name: quantlay-backend-rest }
+    patch: |
+      - { op: replace, path: /spec/ingress/0/from/2/podSelector/matchExpressions/1/values/0, value: prod }
+      - { op: replace, path: /spec/ingress/0/from/3/podSelector/matchExpressions/1/values/0, value: prod }
+  - target: { kind: ConfigMap, name: quantlay-backend-realtime }
+    patch: |
+      - { op: replace, path: /data/TENANT_MAX_CONCURRENT_USERS, value: "5000" }
+images:
+  - name: registry.local:5000/quantlay/backend
+    digest: sha256:483a2a9bffa78d144c358a3e22c49cbc41618fb32a55acfd8007a87313019853  # tree 63d0abaf0c3a6c6cd3a5d38585e5c0043ca52192

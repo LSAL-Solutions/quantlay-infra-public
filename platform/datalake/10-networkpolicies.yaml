@@ -1,0 +1,75 @@
+# Default deny, then exactly what each part needs. Garage: S3 on 3900 (in-cluster consumers and, during
+# the transition only, the LAN/fabric through the s3-lan NodePort with the client IP preserved), RPC on
+# 3901 between its own pods, admin + metrics on 3903 from quantlay-ops (console, Prometheus). Pollers
+# (label app.kubernetes.io/component=source-poller): the internet on 443, the lake and NATS (the odds feed).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: datalake }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: datalake }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from:                                                    # kubelet probes come from each node's cni0
+        - ipBlock: { cidr: 10.42.0.1/32 }
+        - ipBlock: { cidr: 10.42.1.1/32 }
+        - ipBlock: { cidr: 10.42.2.1/32 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: garage, namespace: datalake }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: garage } } }]
+      ports: [{ protocol: TCP, port: 3901 }]
+    - from:
+        - podSelector: {}                                      # the pollers and jobs of this namespace
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ml } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-lab } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: nemo-gym } }       # training data in, adapters out
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: axis-learning } }  # Axis's guides' pictures
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: axis-learning-lab } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: langfuse } }      # Langfuse's events and media (its web and worker only)
+          podSelector: { matchLabels: { app.kubernetes.io/name: langfuse } }
+        - ipBlock: { cidr: 10.10.12.0/30 }
+        - ipBlock: { cidr: 10.10.13.0/30 }
+        - ipBlock: { cidr: 10.10.14.0/30 }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+      ports: [{ protocol: TCP, port: 3903 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: garage } } }]
+      ports: [{ protocol: TCP, port: 3901 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: source-pollers, namespace: datalake }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: source-poller } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: garage } } }]
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]   # the odds API, ESPN, nflverse releases, the NFL statboard
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:                                                      # NATS (the odds feed; spark2 never takes clients)
+        - ipBlock: { cidr: 10.10.12.1/32 }
+        - ipBlock: { cidr: 10.10.13.2/32 }
+      ports: [{ protocol: TCP, port: 4222 }]

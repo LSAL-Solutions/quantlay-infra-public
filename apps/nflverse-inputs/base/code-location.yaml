@@ -1,0 +1,81 @@
+# Raw source ingestion remains available when the old forecasting code locations
+# retire. This bridge reuses their pinned images; no model job is registered.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nflverse-inputs
+  labels:
+    app.kubernetes.io/name: nflverse-inputs
+    app.kubernetes.io/component: code-location
+    app.kubernetes.io/part-of: dagster
+spec:
+  selector: { app.kubernetes.io/name: nflverse-inputs }
+  ports: [{ name: grpc, port: 3030, targetPort: grpc }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nflverse-inputs
+  labels:
+    app.kubernetes.io/name: nflverse-inputs
+    app.kubernetes.io/component: code-location
+    app.kubernetes.io/part-of: dagster
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: nflverse-inputs }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nflverse-inputs
+        app.kubernetes.io/component: code-location
+        app.kubernetes.io/part-of: dagster
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - { key: kubernetes.io/hostname, operator: In, values: [spark1, spark2] }
+      tolerations:
+        - { key: quantlay.world/no-workloads, operator: Equal, value: "true", effect: NoSchedule }
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: code
+          image: registry.local:5000/quantmodel/quantmodel
+          command: [dagster, api, grpc, -h, "0.0.0.0", -p, "3030", -f, /opt/nflverse-inputs/inputs.py]
+          env:
+            - { name: DAGSTER_CURRENT_IMAGE, value: registry.local:5000/quantmodel/quantmodel }
+            - name: DAGSTER_PG_PASSWORD
+              valueFrom: { secretKeyRef: { name: dagster-postgres, key: postgresql-password } }
+            - { name: QUANTLAY_ENV, value: unset }
+            - { name: DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT, value: "{}" }
+          envFrom:
+            - configMapRef: { name: dagster-pipeline-env }
+          ports: [{ name: grpc, containerPort: 3030 }]
+          readinessProbe:
+            exec: { command: [dagster, api, grpc-health-check, -p, "3030"] }
+            periodSeconds: 20
+            timeoutSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: definitions, mountPath: /opt/nflverse-inputs, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: definitions
+          configMap: { name: nflverse-inputs-definitions-v1 }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }

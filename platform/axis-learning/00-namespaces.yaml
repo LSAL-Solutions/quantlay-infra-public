@@ -1,0 +1,35 @@
+# Axis Learning (owner 2026-10-05: "everything for this app lives there"; formerly the home namespace): the
+# family's study app, reachable only through its Cloudflare tunnels behind Cloudflare Access (never on the WiFi
+# LAN: owner 2026-10-08). Two environments like quantlay: axis-learning (prod, https://axis-learning.app, data on
+# spark1) and axis-learning-lab (https://lab.axis-learning.app, data on spark3). Each holds its web app
+# (apps/axis-web), its data volume, its Postgres and its secrets. Nothing on spark2.
+#
+# enforce is baseline: nothing here binds a node address any more (the LAN host ports went 2026-10-08), and
+# everything runs as a non-root uid, read-only where the image allows, all capabilities dropped; warn:
+# restricted still flags any drift.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: axis-learning
+  labels:
+    quantlay.world/env: prod
+    quantlay.world/tier: home
+    app.kubernetes.io/part-of: axis-learning
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    config.linkerd.io/admission-webhooks: disabled
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: axis-learning-lab
+  labels:
+    quantlay.world/env: lab
+    quantlay.world/tier: home
+    harness-platform-access: "true"   # its server runs on the agent harness's agents (agent-server :2026)
+    app.kubernetes.io/part-of: axis-learning
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    config.linkerd.io/admission-webhooks: disabled

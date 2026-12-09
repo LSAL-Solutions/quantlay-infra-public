@@ -1,0 +1,83 @@
+# The live résumé's public edge (owner 2026-10-08: "deploy live resume site to myliveresi domain", "my site will be
+# lcoleman.myliveresi.com"): cloudflared connectors for the Cloudflare tunnel personal-prod, the pattern of
+# platform/axis-learning/60-cloudflared.yaml. The route and DNS live in Cloudflare (remotely managed):
+#   personal-prod   lcoleman.myliveresi.com -> http://live-resume.personal.svc.cluster.local:4321, anything else 404
+# Public, not behind Cloudflare Access: it's the résumé visitors read. Its server keeps nothing about them, rate-limits
+# Ask per visitor by cf-connecting-ip, and reaches the cluster only through its narrow, key-checked routes.
+# The connector token is in OpenBao at kv/personal/prod/cloudflared (TUNNEL_TOKEN); the ExternalSecret below projects
+# it. CI/CD ships the site itself: a merge to live-resume's main builds the image and pins it in kustomization.yaml.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-token, namespace: personal }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: personal/prod/cloudflared, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: personal
+  labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: personal }
+  annotations: { quantlay.world/manifest: platform/personal/60-cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: personal }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      affinity:
+        podAntiAffinity:                                 # one connector per node
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+---
+# The connectors reach the site and Cloudflare's edge (QUIC 7844, HTTPS 443); DNS and probes come from
+# dns-and-probes in 10-networkpolicies.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared, namespace: personal }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: live-resume } } }]
+      ports: [{ protocol: TCP, port: 4321 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]

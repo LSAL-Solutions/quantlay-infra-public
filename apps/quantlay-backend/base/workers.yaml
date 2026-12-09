@@ -1,0 +1,259 @@
+# The workers (quantlay backend/README.md "The workers"): one Deployment each, one replica (each owns its aggregates'
+# writes and its source's pace), each as its own database login (quantlay-backend-logins), off spark3. None runs on a
+# timer: they wake on the database's notices or follow something live.
+---
+# nflverse → teams, venues, weeks, games, players, rosters, ESPN's ids. Wakes at start and when a week settles.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-reference
+  labels: { app.kubernetes.io/name: quantlay-backend-reference, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-reference } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-reference, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: reference
+          image: registry.local:5000/quantlay/backend
+          args: [reference]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: reference } }
+            - { name: QUANTLAY_SEASON, value: "2026" }
+          resources: { requests: { cpu: 20m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# ESPN → each game from shortly before kickoff to its final: status, score, states; each state to the engine's lane (NATS).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-live
+  labels: { app.kubernetes.io/name: quantlay-backend-live, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-live } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-live, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: live
+          image: registry.local:5000/quantlay/backend
+          args: [live]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: live } }
+            - { name: QUANTLAY_ENV, value: "lab" }
+            - name: NATS_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-nats, key: url } }
+            - name: NATS_USER
+              valueFrom: { secretKeyRef: { name: quantlay-backend-nats, key: user } }
+            - name: NATS_PASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-nats, key: password } }
+          resources: { requests: { cpu: 20m, memory: 96Mi }, limits: { memory: 384Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# The shared odds feed → this env's markets and quotes; kickoff closes them (the games notice).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-odds
+  labels: { app.kubernetes.io/name: quantlay-backend-odds, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-odds } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-odds, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: odds
+          image: registry.local:5000/quantlay/backend
+          args: [odds]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: odds } }
+            # the shared odds feed, no longer written: the producer pipeline (apps/quantlay-pipeline) replaced its poller.
+            # The worker keeps the games notices (kickoff closes markets, a cancellation voids them); the consumer and
+            # the stream go with quantlay's next backend change. The SOURCES account's reader:
+            - name: NATS_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-odds-feed, key: url } }
+            - name: NATS_USER
+              valueFrom: { secretKeyRef: { name: quantlay-backend-odds-feed, key: user } }
+            - name: NATS_PASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-odds-feed, key: password } }
+            - { name: ODDS_FEED_CONSUMER, value: lab-odds }   # this env's durable consumer
+          resources: { requests: { cpu: 20m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# The engine's completions → forecasts, summaries, readouts, publishing; research requests at checkpoints.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-forecast
+  labels: { app.kubernetes.io/name: quantlay-backend-forecast, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-forecast } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-forecast, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: forecast
+          image: registry.local:5000/quantlay/backend
+          args: [forecast]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: forecast } }
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# ESPN at a final, nflverse after it → outcomes; settling and voiding markets.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-outcome
+  labels: { app.kubernetes.io/name: quantlay-backend-outcome, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-outcome } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-outcome, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: outcome
+          image: registry.local:5000/quantlay/backend
+          args: [outcome]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: outcome } }
+          resources: { requests: { cpu: 20m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# Open-Meteo and ESPN news → weather readings and news.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-context
+  labels: { app.kubernetes.io/name: quantlay-backend-context, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-context } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-context, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: context
+          image: registry.local:5000/quantlay/backend
+          args: [context]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: context } }
+          resources: { requests: { cpu: 20m, memory: 96Mi }, limits: { memory: 384Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+# The ready-request outbox → the agent server (POST /events, game.ready): the research team writes the report.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-research
+  labels: { app.kubernetes.io/name: quantlay-backend-research, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/workers.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-research } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-research, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: research
+          image: registry.local:5000/quantlay/backend
+          args: [research]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: research } }
+            - { name: AGENT_SERVER_URL, value: "http://agent-server.agent-harness.svc.cluster.local:2026" }
+            - name: AGENT_SERVER_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-research, key: AGENT_SERVER_KEY } }
+            # the agent server reads these from its own namespace: full names (the prod overlay's are quantlay's)
+            - { name: RESEARCH_DATA_URL, value: "http://quantlay-backend-rest.quantlay-lab.svc.cluster.local:3000" }
+            - { name: RESEARCH_DATA_PUBLIC_URL, value: "https://lab.quantlay.world/backend/rest/v1" }
+            - { name: RESEARCH_REPORTS_URL, value: "http://quantlay-backend-rest.quantlay-lab.svc.cluster.local:3000" }
+          resources: { requests: { cpu: 20m, memory: 96Mi }, limits: { memory: 384Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

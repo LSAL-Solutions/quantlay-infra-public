@@ -1,0 +1,11 @@
+# The platform's Gateway API (README.md): the Gateway API v1.6.3 standard CRDs, agentgateway v1.6.0 (its CRDs, then
+# the controller as a HelmRelease) and the shared Gateway for *.platform.internal. Flux applies the CRDs first, so
+# the Gateway and its parameters land in the same reconcile.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gateway-api-standard-v1.6.3.yaml   # kubernetes-sigs/gateway-api v1.6.3 standard-install.yaml, unmodified
+  - agentgateway-crds-v1.6.0.yaml      # `helm template` of oci://cr.agentgateway.dev/charts/agentgateway-crds v1.6.0
+  - 00-namespaces.yaml
+  - 10-agentgateway.yaml
+  - 20-platform-gateway.yaml

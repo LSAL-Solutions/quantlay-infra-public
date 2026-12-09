@@ -1,0 +1,57 @@
+# PostgREST over the backend's `api` schema (quantlay backend/db 0009 and on): what the app reads, read-only, as anon.
+# The web cell's nginx serves it at /rest/v1/ on the site's own origin, as Supabase's gateway does, so the app's
+# supabase_flutter client finds it there. A request's Bearer is checked against the JWKS (the app's anon key's); one
+# without runs as anon too. Its login, authenticator, may only become anon or authenticated.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantlay-backend-rest
+  labels: { app.kubernetes.io/name: quantlay-backend-rest, app.kubernetes.io/component: backend }
+spec:
+  selector: { app.kubernetes.io/name: quantlay-backend-rest }
+  ports: [{ name: http, port: 3000, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-rest
+  labels: { app.kubernetes.io/name: quantlay-backend-rest, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/rest.yaml, quantlay.world/health: /ready }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-rest, app.kubernetes.io/component: backend }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-rest } }, matchLabelKeys: [pod-template-hash] }
+      containers:
+        - name: postgrest
+          image: registry.local:5000/postgrest/postgrest:v14.17@sha256:c9dc201e555f5d8e37e7f39cdd4df0229774996e213bfd7de8d10ac609030f2c   # IMAGES.md
+          env:
+            # Keep Haskell workers bounded independently of the memory limit.
+            # Paired Spark2 trials: bounded responses/concurrency5 fit with two
+            # capabilities and idle GC; the original -N/-I0 default OOMed.
+            - { name: GHCRTS, value: "-N2 -I0.1" }
+            - name: AUTHENTICATOR_PASSWORD
+              valueFrom: { secretKeyRef: { name: quantlay-backend-db, key: AUTHENTICATOR_PASSWORD } }
+            - { name: PGRST_DB_URI, value: "postgres://authenticator:$(AUTHENTICATOR_PASSWORD)@quantlay-backend-db:5432/quantlay" }
+            - { name: PGRST_DB_SCHEMAS, value: api }
+            - { name: PGRST_DB_ANON_ROLE, value: anon }
+            - { name: PGRST_DB_MAX_ROWS, value: "1000" }   # a game's quoted lines; a forecast's player rows
+            - { name: PGRST_DB_POOL, value: "5" }
+            - name: PGRST_JWT_SECRET
+              valueFrom: { configMapKeyRef: { name: quantlay-backend-jwks, key: jwks.json } }
+            - { name: PGRST_ADMIN_SERVER_PORT, value: "3001" }
+            - { name: PGRST_LOG_LEVEL, value: warn }
+          ports:
+            - { name: http, containerPort: 3000 }
+            - { name: admin, containerPort: 3001 }
+          readinessProbe: { httpGet: { path: /ready, port: admin }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /live, port: admin }, initialDelaySeconds: 10, periodSeconds: 20 }
+          resources: { requests: { cpu: 20m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

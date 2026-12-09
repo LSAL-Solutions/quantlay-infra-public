@@ -1,0 +1,15 @@
+# The ML workspace (owner ruling 2026-10-02, relayed by the app session): Dagster OSS orchestrates
+# quantmodel's producers in the cluster — a real run queue, pools, sensors and asset freshness in place
+# of the host timers, flock and memory gate. One Dagster instance, two code locations (quantmodel-lab from
+# development, quantmodel-prod from main); lab and prod data stay apart by NATS account and run config.
+# No mesh here (like the app namespaces). Nothing runs on spark2 (taint, no toleration anywhere).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml
+  labels:
+    quantlay.world/env: shared                    # serves lab and prod alike
+    quantlay.world/workspace: ml
+    quantlay.world/tier: ml                          # managed by the estate console: one map node per workload, never folded
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

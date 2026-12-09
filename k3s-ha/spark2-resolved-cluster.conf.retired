@@ -1,0 +1,3 @@
+[Resolve]
+DNS=10.43.0.10
+Domains=~svc.cluster.local

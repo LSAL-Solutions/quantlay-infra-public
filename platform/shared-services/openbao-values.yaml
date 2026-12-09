@@ -1,0 +1,68 @@
+# OpenBao (chart openbao/openbao 0.30.2, app 2.7.1): the estate's secrets manager. One server with
+# integrated Raft storage (snapshots: `bao operator raft snapshot save`), audit log on its own
+# volume, UI + API on NodePort 31820 on the fabric addresses only (k3s nodeport-addresses; the firewall admits the pod network
+# only), Prometheus metrics open to unauthenticated scrapes inside the cluster. Sealed after every
+# restart until `bootstrap.sh unseal` (Shamir keys with the owner; no cloud KMS here). The agent
+# injector and CSI are off: External Secrets projects secrets instead.
+global:
+  enabled: true
+injector:
+  enabled: false
+csi:
+  enabled: false
+ui:
+  enabled: true
+  serviceType: NodePort
+  serviceNodePort: 31820
+server:
+  enabled: true
+  image:
+    registry: registry.local:5000
+    repository: openbao/openbao
+    tag: "2.7.1"
+  nodeSelector:
+    kubernetes.io/hostname: spark3
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  dataStorage:
+    enabled: true
+    size: 10Gi
+    storageClass: local-path
+  auditStorage:
+    enabled: true
+    size: 5Gi
+    storageClass: local-path
+  ha:
+    enabled: false
+  standalone:
+    enabled: true
+    config: |
+      ui = true
+
+      listener "tcp" {
+        tls_disable = 1
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+        telemetry {
+          unauthenticated_metrics_access = "true"
+        }
+      }
+
+      storage "raft" {
+        path = "/openbao/data"
+        node_id = "openbao-0"
+      }
+
+      telemetry {
+        prometheus_retention_time = "30s"
+        disable_hostname = true
+      }
+
+      # declarative audit device (OpenBao 2.7 refuses `audit enable` over the API)
+      audit "file" "file" {
+        description = "Every request and response, hashed secrets, on the audit volume."
+        options {
+          file_path = "/openbao/audit/audit.log"
+        }
+      }

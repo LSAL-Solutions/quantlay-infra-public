@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+resources:
+- ../../base
+components:
+- ../../components/live-prod
+patches:
+- path: engine.yaml
+configMapGenerator:
+- name: tensorlens-ml-release
+  literals:
+  - QUANTLAY_ENV=prod
+  - TENSORLENS_WORKER=ml-live-prod
+  - TENSORLENS_RELEASE_DIR=/opt/tensorlens/release
+  - TENSORLENS_RELEASE_ID=tl-3c6fe9f819e5a4088a6c1f8c03c6a2c06e6e963a0baff2761db42b86f3ebc140
+  - TENSORLENS_RELEASE_PATH=releases/20261011-week5-active-v2
+  - TENSORLENS_STATE_DIR=/var/lib/tensorlens
+  - TENSORLENS_DEVICE=cuda
+images:
+- name: registry.local:5000/quantmodel/tensorlens
+  digest: sha256:67fc45f6c5d8fe130df1c4104754ed32e55090113d6b4dd44c8f5cce331e6e84

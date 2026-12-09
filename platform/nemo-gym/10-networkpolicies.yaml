@@ -1,0 +1,46 @@
+# Default deny, then what a run needs: DNS, the kubelet's probes, Ray and the Gym servers inside the
+# namespace, the internet on 443 (Hugging Face and NGC for base checkpoints, PyPI for Gym's per-environment
+# venvs), the model arms as teachers and judges (llm 8600-8603: omni, lightning, super, qwen), and the data
+# lake's S3 (training data in, adapters and manifests out). The console reads from quantlay-ops.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: nemo-gym }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: nemo-gym }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]                                           # kubelet probes (cni0)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: runs, namespace: nemo-gym }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: {} }]                                                              # Ray, the Gym servers, the trainer
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } } }]   # the console (Ray dashboard, logs)
+      ports: [{ protocol: TCP, port: 8265 }]
+  egress:
+    - to: [{ podSelector: {} }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: llm } } }]       # teachers and judges
+      ports: [{ protocol: TCP, port: 8600 }, { protocol: TCP, port: 8601 }, { protocol: TCP, port: 8602 }, { protocol: TCP, port: 8603 }]
+    - to:                                                                                        # the data lake's S3 (Garage)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: datalake } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: garage } }
+      ports: [{ protocol: TCP, port: 3900 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }]

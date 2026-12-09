@@ -1,0 +1,71 @@
+# Default deny, then exactly what the live résumé needs (the namespace held nothing else when this landed):
+#   the public edge (cloudflared, when its tunnel lands) → the site :4321
+#   the site → the harness's agent server in agent-harness :2026 (Ask, as the agent resume-ask; key-checked routes; and the
+#     Lab at /lab, as the two eval arms resume-ask-eval-haiku and resume-ask-eval-super, and its spend counter in the store)
+#   the site → the estate console's visitor port :8081 (it forwards its visitors' /visit/ with their tokens)
+#   the site → Prometheus in quantlay-ops :9090 (the Lab's "Sparks live": Super's serving numbers, a fixed list of queries
+#     the site runs itself; the browser never sends one)
+#   the site → Cloudflare's edge :443 (Turnstile's siteverify at challenges.cloudflare.com, which the Lab's bot check and the
+#     TestFlight form call; a NetworkPolicy can't name a host, so the rule is Cloudflare's published IPv4 ranges)
+#   everything → kube-dns; kubelet probes from the nodes' cni0
+# The visitor's browser loads quantlay.world in iframes itself; the server never calls Quantlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: personal }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dns-and-probes, namespace: personal }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  ingress:
+    - from: [{ ipBlock: { cidr: 10.42.0.0/16 } }]                                       # kubelet probes (cni0)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: live-resume, namespace: personal }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: live-resume } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]  # the public edge: tunnel personal-prod (60-cloudflared.yaml)
+      ports: [{ protocol: TCP, port: 4321 }]
+  egress:
+    - to:                                                                                # the harness's agent server (resume-ask)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: agent-server } }
+      ports: [{ protocol: TCP, port: 2026 }]   # every route checks the résumé's key
+    - to:                                                                                # the estate console's visitor port (/visit/, read-only)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: estate-console } }
+      ports: [{ protocol: TCP, port: 8081 }]   # its view and its API; never :8080 (the owner's port: /api/ reads everything) nor the ops API :8710
+    - to:                                                                                # the cluster's Prometheus (the Lab's serving numbers)
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: quantlay-ops } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } }
+      ports: [{ protocol: TCP, port: 9090 }]   # its read API under /prom/; src/lib/lab/sparks.ts runs a fixed list, never a visitor's query
+    - to:                                                                                # Cloudflare Turnstile's siteverify (challenges.cloudflare.com)
+        - ipBlock: { cidr: 173.245.48.0/20 }                                             # https://www.cloudflare.com/ips-v4, 2026-12-08 (the list quantlay-ops allows in)
+        - ipBlock: { cidr: 103.21.244.0/22 }
+        - ipBlock: { cidr: 103.22.200.0/22 }
+        - ipBlock: { cidr: 103.31.4.0/22 }
+        - ipBlock: { cidr: 141.101.64.0/18 }
+        - ipBlock: { cidr: 108.162.192.0/18 }
+        - ipBlock: { cidr: 190.93.240.0/20 }
+        - ipBlock: { cidr: 188.114.96.0/20 }
+        - ipBlock: { cidr: 197.234.240.0/22 }
+        - ipBlock: { cidr: 198.41.128.0/17 }
+        - ipBlock: { cidr: 162.158.0.0/15 }
+        - ipBlock: { cidr: 104.16.0.0/13 }                                               # challenges.cloudflare.com answered 104.18.94.41 on 2026-12-08
+        - ipBlock: { cidr: 104.24.0.0/14 }
+        - ipBlock: { cidr: 172.64.0.0/13 }
+        - ipBlock: { cidr: 131.0.72.0/22 }
+      ports: [{ protocol: TCP, port: 443 }]

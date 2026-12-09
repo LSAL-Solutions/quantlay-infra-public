@@ -1,0 +1,61 @@
+# Longhorn v1.13.0, the latest release (2026-09-29). Its notes' known issues are all in the v2 data engine (the
+# arm64 one included); this install runs v1. It requires Kubernetes 1.34 or later (the chart refuses older; the
+# cluster runs v1.34.6+k3s1). Owner decisions 2026-10-07:
+#   - the latest release, unless a known issue affects this cluster;
+#   - the v1 data engine, with each node's replicas in /var/lib/longhorn on its existing NVMe root filesystem
+#     (no repartitioning; the v2/SPDK engine wants a raw device per node, 2 GiB of hugepages and a pinned core);
+#   - two copies of every volume, on two different nodes;
+#   - databases and app state move here, one workload at a time (README.md); stores that replicate themselves
+#     (Garage, NATS JetStream, OpenBao's Raft) and the big rebuildable scratch volumes stay on local-path.
+# All three Sparks hold replicas (owner 2026-10-07: spark2 runs workloads again). Replication runs over the pod
+# network, which flannel carries on the 200 GbE fabric.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: { name: longhorn, namespace: longhorn-system }
+spec:
+  interval: 12h
+  url: https://charts.longhorn.io
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: { name: longhorn, namespace: longhorn-system }
+spec:
+  interval: 10m
+  timeout: 15m
+  chart:
+    spec:
+      chart: longhorn
+      version: 1.13.0
+      sourceRef: { kind: HelmRepository, name: longhorn }
+      interval: 12h
+  install: { remediation: { retries: 3 } }
+  upgrade: { remediation: { retries: 3 } }
+  values:
+    global:
+      imageRegistry: registry.local:5000            # every Longhorn image, mirrored first (IMAGES.md)
+      tolerations:                                  # in case spark2 still carries the 2026-10-01 taint
+        - { key: quantlay.world/no-workloads, operator: Exists, effect: NoSchedule }
+    preUpgradeChecker:
+      jobEnabled: false                             # Longhorn's advice for GitOps installs
+    persistence:
+      defaultClass: false                           # local-path stays the default; a volume opts in by name
+      defaultClassReplicaCount: 2
+      defaultDataLocality: best-effort              # keep one copy on the node the pod runs on
+      defaultFsType: ext4
+      reclaimPolicy: Retain                         # a deleted claim leaves its volume; delete it in the UI
+    defaultSettings:
+      defaultDataPath: /var/lib/longhorn/
+      defaultReplicaCount: '{"v1":"2","v2":"2"}'
+      defaultDataLocality: best-effort
+      replicaSoftAntiAffinity: false                # the two copies always on two different nodes
+      replicaAutoBalance: best-effort               # spread copies again when a node comes back
+      storageMinimalAvailablePercentage: 25         # it is the OS disk, with the model caches on it
+      storageOverProvisioningPercentage: 100
+      nodeDownPodDeletionPolicy: delete-both-statefulset-and-deployment-pod   # a dead node's pods move, with their volumes
+      guaranteedInstanceManagerCPU: '{"v1":"5","v2":"5"}'                    # 5% of a node's CPU reserved for I/O
+      taintToleration: quantlay.world/no-workloads=true:NoSchedule
+      v2DataEngine: false
+      upgradeChecker: false                         # no calls home
+      allowCollectingLonghornUsageMetrics: false
+    longhornUI:
+      replicas: 1                                   # reach it with kubectl port-forward (README.md)

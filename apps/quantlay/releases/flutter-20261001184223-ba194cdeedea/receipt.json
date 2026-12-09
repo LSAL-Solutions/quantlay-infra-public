@@ -1,0 +1,18 @@
+{
+  "object": "QuantlayWebCellReleaseV1",
+  "release": "flutter-20261001184223-ba194cdeedea",
+  "web_image": "registry.local:5000/quantlay/web@sha256:283acf9b63e39ffac241e9b52e086932ac32c89004b3fc41191dedb0dd07d797",
+  "prior_web_image": "registry.local:5000/quantlay/web@sha256:c675c2d81e52fd81679d7d82ea883f6c8e778141b1c6451ba17c2d0bf3f42230",
+  "source_digest": "ba194cdeedeafeb8a9be63f3003c351c3d82f74f0cb666663323e70b40dbedb2",
+  "started_at": "2026-10-01T18:43:26Z",
+  "cells": [
+    "spark1",
+    "spark3"
+  ],
+  "acceptance": {
+    "10.10.12.1": "PASS",
+    "10.10.13.2": "PASS"
+  },
+  "status": "DEPLOYED",
+  "finished_at": "2026-10-01T18:44:37Z"
+}

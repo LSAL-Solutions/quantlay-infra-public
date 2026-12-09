@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [00-namespace.yaml, 10-rbac.yaml, 11-operator-rbac.yaml, 20-ops.yaml, 21-operator.yaml, 25-secrets.yaml, 26-pvc.yaml, 27-cloudflared.yaml, 30-console.yaml, 40-networkpolicy.yaml, 50-prometheus.yaml, 51-kube-state-metrics.yaml, 52-node-exporter.yaml]
+# The ops image (the ops service and its operator) and the console image are pinned here and nowhere else. quantlay-agent's ops workflow
+# builds it on buildkitd and rewrites this digest on every merge to development (ci/promote.py --overlay); Flux's
+# platform Kustomization applies it. estate-dashboard's console workflow does the same for the console on every merge to
+# main; the console pin starts at 2026-10-02h, the last hand build, replaced by its first CI build.
+# The visitor view's config (ESTATE_VISITOR_*), rendered from platform/estate-visitor/namespaces.yaml by
+# platform/estate-visitor/render.py: the hash suffix rolls the ops service when it changes. Never name it after
+# the account: kustomize rewrites every matching Role resourceName to the hashed ConfigMap, and the impersonation
+# grant (estate-reader-acts-as-visitor) then names an account that does not exist.
+configMapGenerator:
+  - name: estate-visitor-config
+    namespace: quantlay-ops
+    envs: [estate-visitor.env]
+images:
+  - name: registry.local:5000/quantlay/ops
+    digest: sha256:cde7abdf9b83f2870070db71afe6b00ad038f8218a9b48ee1a39bcb6ba08ad50  # tree 60ec42aaf7872eea2a18ce1c9dd0e2e20f8f0ac0
+  - name: registry.local:5000/quantlay/estate-console
+    digest: sha256:0a3a40cb1f3cd667932b2a6dba4b6d04cb368d3f08de770d987e93ad18fd72cc  # tree d204a3d80277e3e0fd27de1a3ebb0e630fbfd527

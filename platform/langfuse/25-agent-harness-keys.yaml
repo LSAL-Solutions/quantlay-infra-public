@@ -1,0 +1,22 @@
+# The Langfuse project's two API keys for the agent server, projected into the agent-harness namespace through that
+# namespace's own SecretStore (platform/agent-harness/15-openbao.yaml: role agent-harness -> agent-harness-read). It reads
+# kv/platform/ops/langfuse/agent-harness by exact path (policies/agent-harness-read.hcl) and nothing else under
+# platform/ops/langfuse: not the owner's login in .../init, not the stores' passwords. credentials.sh copies the keys there
+# from .../init, where Langfuse's headless initialization creates the project `agent-harness` with them.
+#
+# Kept here rather than in platform/agent-harness: that directory's pull requests are held on the agent server's deploy check
+# (.github/workflows/deploy.yml), and a Secret nothing mounts yet changes nothing it checks. The change that wires the server
+# adds `secretRef: agent-server-langfuse` (optional) to its envFrom, and LANGFUSE_BASE_URL (and LANGFUSE_HOST for an older
+# SDK) = http://langfuse-web.langfuse.svc.cluster.local:3000 to its settings.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-server-langfuse
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: agent-server-langfuse, creationPolicy: Owner }
+  data:
+    - { secretKey: LANGFUSE_PUBLIC_KEY, remoteRef: { key: platform/ops/langfuse/agent-harness, property: LANGFUSE_PUBLIC_KEY } }
+    - { secretKey: LANGFUSE_SECRET_KEY, remoteRef: { key: platform/ops/langfuse/agent-harness, property: LANGFUSE_SECRET_KEY } }

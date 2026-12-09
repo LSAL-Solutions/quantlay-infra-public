@@ -1,0 +1,127 @@
+# The services the app calls, on the site's own origin through the web cell's nginx: one Deployment and a Service each.
+---
+# The account service: sign-in (Auth0), the Season Pass (Stripe), free questions, the Desk relay, voice. The web cell's nginx serves it at /api/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-accounts
+  labels: { app.kubernetes.io/name: quantlay-backend-accounts, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/services.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-accounts } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-accounts, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: accounts
+          image: registry.local:5000/quantlay/backend
+          args: [accounts]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: accounts } }
+            - { name: PORT, value: "8080" }
+            - { name: QUANTLAY_ORIGINS, value: "https://lab.quantlay.world" }
+            - name: SESSION_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: SESSION_KEY } }
+            - name: AUTH0_DOMAIN
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: AUTH0_DOMAIN } }
+            - name: AUTH0_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: AUTH0_CLIENT_ID } }
+            - name: AUTH0_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: AUTH0_CLIENT_SECRET } }
+            - name: AUTH0_AUDIENCE
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: AUTH0_AUDIENCE } }
+            - name: STRIPE_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: STRIPE_KEY } }
+            - name: STRIPE_PRICE_ID
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: STRIPE_PRICE_ID } }
+            - name: STRIPE_WEBHOOK_SECRET
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: STRIPE_WEBHOOK_SECRET } }
+            - name: PASS_SEASON
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: PASS_SEASON } }
+            - name: PASS_UNTIL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: PASS_UNTIL } }
+            - name: PASS_PRICE_CENTS
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: PASS_PRICE_CENTS } }
+            - name: FREE_ASKS
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: FREE_ASKS } }
+            - name: FREE_WINDOW
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: FREE_WINDOW } }
+            - { name: AGENT_SERVER_URL, value: "http://agent-server.agent-harness.svc.cluster.local:2026" }
+            - name: AGENT_SERVER_KEY
+              valueFrom: { secretKeyRef: { name: quantlay-backend-account, key: AGENT_SERVER_KEY } }
+            - { name: AGENT_ID, value: "quantlay-desk" }
+          resources: { requests: { cpu: 20m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 10, periodSeconds: 30 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantlay-backend-accounts
+  labels: { app.kubernetes.io/name: quantlay-backend-accounts, app.kubernetes.io/component: backend }
+spec:
+  selector: { app.kubernetes.io/name: quantlay-backend-accounts }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+# The ticket reader: a slip photo → legs bound to markets (the image model). nginx serves it at /api/tickets/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-backend-tickets
+  labels: { app.kubernetes.io/name: quantlay-backend-tickets, app.kubernetes.io/component: backend }
+  annotations: { quantlay.world/manifest: apps/quantlay-backend/base/services.yaml }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: quantlay-backend-tickets } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: quantlay-backend-tickets, app.kubernetes.io/component: backend }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: kubernetes.io/hostname, operator: NotIn, values: [spark3] }]
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: tickets
+          image: registry.local:5000/quantlay/backend
+          args: [tickets]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: quantlay-backend-logins, key: tickets } }
+            - { name: PORT, value: "8080" }
+            - { name: QUANTLAY_ORIGINS, value: "https://lab.quantlay.world" }
+            - { name: TICKET_MODEL_URL, value: "http://vllm-omni.llm.svc.cluster.local:8600/v1" }
+            - { name: TICKET_MODEL, value: "nemotron-3-nano-omni" }
+          resources: { requests: { cpu: 20m, memory: 128Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 10, periodSeconds: 30 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantlay-backend-tickets
+  labels: { app.kubernetes.io/name: quantlay-backend-tickets, app.kubernetes.io/component: backend }
+spec:
+  selector: { app.kubernetes.io/name: quantlay-backend-tickets }
+  ports: [{ name: http, port: 8080, targetPort: http }]

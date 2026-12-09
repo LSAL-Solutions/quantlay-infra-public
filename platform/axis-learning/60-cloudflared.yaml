@@ -1,0 +1,170 @@
+# Axis Learning's public edge (owner 2026-10-05: "the full cloudflare tunnel deployment ... for lab and prod"):
+# cloudflared connectors for one Cloudflare tunnel per env, each env its own tunnel so a lab change cannot touch
+# the prod edge (the quantlay pattern, clusters/<env>/cloudflared.yaml). Routes, Access and DNS live in Cloudflare
+# (README: Public edge); each connector token is in OpenBao at kv/axis/<env>/cloudflared (TUNNEL_TOKEN) and the
+# ExternalSecret below projects it. Until it exists the connectors wait (no token, no start).
+#   axis-learning-prod  axis-learning.app, www.axis-learning.app -> axis-web.axis-learning:8080 (the landing page: the server
+#                       tells the hosts apart, AXIS_SITE_HOSTS)
+#                       app.axis-learning.app (the app and its API; /socket/ to Realtime) -> the same service
+#   axis-learning-lab   lab.axis-learning.app                    -> axis-web.axis-learning-lab:8080
+#                       lab-site.axis-learning.app (the landing page; the same service, which tells the hosts apart)
+# Every hostname sits behind Cloudflare Access (owner only) while the app has no sign-in of its own: prod's home
+# server mode trusts whoever reaches it, so the tunnel must never be the open door. README: Public edge.
+---
+# ---- prod: axis-learning.app, www.axis-learning.app ----
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-token, namespace: axis-learning }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: axis/prod/cloudflared, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: axis-learning
+  labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: axis-learning }
+  annotations: { quantlay.world/manifest: platform/axis-learning/60-cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: axis-learning }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      affinity:
+        podAntiAffinity:                                 # one connector per node (spark1 + spark3)
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+---
+# The connectors reach the web app and Cloudflare's edge (QUIC 7844, HTTPS 443); DNS and probes come from
+# dns-and-probes in 10-networkpolicies.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared, namespace: axis-learning }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } } }]   # live updates: the site's /socket/
+      ports: [{ protocol: TCP, port: 4000 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]
+---
+# ---- lab: lab.axis-learning.app ----
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-token, namespace: axis-learning-lab }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: axis/lab/cloudflared, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: axis-learning-lab
+  labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: axis-learning }
+  annotations: { quantlay.world/manifest: platform/axis-learning/60-cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared, app.kubernetes.io/part-of: axis-learning }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      affinity:
+        podAntiAffinity:                                 # one connector per node (spark1 + spark3)
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+---
+# The connectors reach the web app and Cloudflare's edge (QUIC 7844, HTTPS 443); DNS and probes come from
+# dns-and-probes in 10-networkpolicies.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared, namespace: axis-learning-lab }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-web } } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: axis-realtime } } }]   # live updates: the site's /socket/
+      ports: [{ protocol: TCP, port: 4000 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]

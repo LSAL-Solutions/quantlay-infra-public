@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tensorlens-engine-ml
+  labels: {quantlay.world/env: lab}
+spec:
+  template:
+    metadata:
+      labels:
+        quantlay.world/env: lab
+        quantlay.world/component: tensorlens-db-publisher
+    spec:
+      containers:
+        - name: engine
+          envFrom:
+            - configMapRef: {name: tensorlens-ml-release}
+            - secretRef: {name: tensorlens-db-writer-lab}
+          env:
+            - {name: TENSORLENS_EXECUTION_MODE, value: live}
+            - {name: QUANTLAY_ENV, value: lab}
+            - {name: TENSORLENS_WORKER, value: ml-live-lab}
+            - name: NATS_URL
+              valueFrom: {secretKeyRef: {name: nats-live-writer-lab, key: url}}
+            - name: NATS_USER
+              valueFrom: {secretKeyRef: {name: nats-live-writer-lab, key: user}}
+            - name: NATS_PASSWORD
+              valueFrom: {secretKeyRef: {name: nats-live-writer-lab, key: password}}

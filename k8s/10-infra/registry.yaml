@@ -1,0 +1,70 @@
+# In-cluster image registry — the production image distribution path.
+#
+# Restored to its original shape: registry:2.8 on the existing registry-data
+# PVC (100Gi, survived the teardown), NodePort 30500, pinned to spark3.
+#
+# This is what every environment pulls from. Without it, deployments depend on
+# images happening to be cached in a node's containerd, which works until a pod
+# reschedules onto a node that never had it — the failure is silent and
+# node-dependent, which is exactly what a registry exists to prevent.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  namespace: infra
+  labels: { app: registry, tier: platform }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }        # single RWO volume: never two writers
+  selector:
+    matchLabels: { app: registry }
+  template:
+    metadata:
+      labels: { app: registry, tier: platform }
+    spec:
+      # spark3 holds registry-data. local-path PVCs are node-bound, so the pod
+      # must land where the volume already is.
+      nodeSelector: { kubernetes.io/hostname: spark3 }
+      containers:
+        - name: registry
+          image: registry:2.8
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 5000 }
+          env:
+            - { name: REGISTRY_HTTP_ADDR, value: "0.0.0.0:5000" }
+            - { name: REGISTRY_STORAGE_DELETE_ENABLED, value: "true" }
+            - { name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY, value: /var/lib/registry }
+            - { name: REGISTRY_HTTP_HEADERS_X-Content-Type-Options, value: "[nosniff]" }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/registry }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits:   { cpu: "2",  memory: 4Gi }
+          readinessProbe:
+            httpGet: { path: /v2/, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /v2/, port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: registry-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: infra
+  labels: { app: registry }
+spec:
+  type: NodePort
+  # pinned: the nodes' /etc/hosts maps registry.local here (a 10.x address, never the WiFi: owner 2026-10-08);
+  # in-cluster, CoreDNS rewrites registry.local to this Service (platform/kube-system/coredns-custom.yaml)
+  clusterIP: 10.43.242.230
+  selector: { app: registry }
+  ports:
+    - { name: http, port: 5000, targetPort: http, nodePort: 30500 }

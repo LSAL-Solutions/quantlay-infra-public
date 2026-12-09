@@ -1,0 +1,409 @@
+# The web cell: one pod is the whole public path.
+#   Cloudflare edge -> this pod's cloudflared -> 127.0.0.1 nginx -> local disk / local feed.
+# Native sidecars start in order: mirror (the published tree on the node's disk) -> web (nginx +
+# the Flutter site, Ready only once current_week/binding.json is on disk) -> feed; cloudflared is
+# the main container, so it registers with Cloudflare after nginx is Ready and is stopped first on
+# termination. No Service, DNS, kube-proxy or cross-node hop is on the request path: losing any
+# node, the producer (spark2) or CoreDNS leaves the other cell serving the last published week.
+#
+# The tunnel's remote rule points at quantlay-web.quantlay.svc.cluster.local:80; hostAliases maps
+# that name to 127.0.0.1 and the scenario Service name to its pinned ClusterIP, so nginx starts
+# without DNS. Image digests are pinned; a release changes the web image and the two annotations.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quantlay-web-nginx
+  namespace: quantlay
+  labels:
+    app.kubernetes.io/name: quantlay-web
+    app.kubernetes.io/part-of: quantlay
+data:
+  default.conf: |
+    # sha-named files are immutable; everything else is a pointer the browser re-checks.
+    map $uri $published_cache {
+      "~[a-f0-9]{64}" "public, max-age=31536000, immutable";
+      default "no-cache";
+    }
+    server {
+      listen 80;
+      listen 8080;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+      charset utf-8;
+      client_max_body_size 64k;
+
+      location = /healthz { access_log off; return 200 "ok\n"; }
+      # Ready = the published week is on this node's disk (the mirror writes pointers last).
+      location = /readyz {
+        access_log off;
+        root /published;
+        try_files /current_week/binding.json =503;
+        add_header Cache-Control "no-store" always;
+      }
+      location = /mirror/status {
+        alias /published/.mirror/status.json;
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+      }
+      # The published data, served from the mirror on local disk.
+      location ^~ /current_week/ {
+        root /published;
+        try_files $uri =404;
+        add_header Cache-Control $published_cache always;
+      }
+      location ^~ /current_forecasts/ {
+        root /published;
+        try_files $uri =404;
+        add_header Cache-Control $published_cache always;
+      }
+      location ^~ /run_completion_v1/ {
+        root /published;
+        try_files $uri =404;
+        add_header Cache-Control $published_cache always;
+      }
+      # Live games: index.json and <game>/state.json are rewritten every 15–60 s (no-store); every
+      # other file under live/ is immutable (sha-named) and takes the map.
+      location ~ ^/live/(index\.json|[^/]+/state\.json)$ {
+        root /published;
+        try_files $uri =404;
+        add_header Cache-Control "no-store" always;
+      }
+      location ^~ /live/ {
+        root /published;
+        try_files $uri =404;
+        add_header Cache-Control $published_cache always;
+      }
+      # The live feed beside nginx (catalogs, weather, news, shadow state, receipts, diagnostics POST).
+      location ^~ /feed/ {
+        proxy_pass http://127.0.0.1:8788/;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 15s;
+        proxy_buffering off;
+        client_max_body_size 320k;
+      }
+      # Session server (BFF) on spark2, owned by the quantlay-session user unit: HttpOnly-cookie sessions,
+      # the chat relay, billing, quota, reader channels. Reached by IP like the publisher (no DNS on the
+      # start path). Headers pass through untouched (CF-Connecting-IP, Stripe-Signature); bodies are never
+      # rewritten. SSE routes: no buffering, long reads; upstream may also send X-Accel-Buffering: no.
+      location ^~ /api/ {
+        proxy_pass http://10.10.12.2:8795;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        client_max_body_size 1m;
+      }
+      location ^~ /api/chat/ {
+        proxy_pass http://10.10.12.2:8795;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3600s;
+        client_max_body_size 16m;
+      }
+      location ^~ /api/channels/ {
+        proxy_pass http://10.10.12.2:8795;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3600s;
+        client_max_body_size 32k;
+      }
+      # Certified saved-path readout on spark1 (host service; unchanged).
+      location /live-readout/ {
+        proxy_pass http://10.10.12.1:8790/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 15s;
+        proxy_buffering off;
+        client_max_body_size 16k;
+        add_header Cache-Control "no-store" always;
+      }
+      # The scenario tier (accept.py and back-compat only; the Flutter site does not call it).
+      location /scenario-api/ {
+        proxy_pass http://quantlay-scenario.quantlay.svc.cluster.local:8080/scenario-api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 180s;
+        proxy_buffering off;
+        add_header Cache-Control "no-store" always;
+      }
+      location /runtime/ {
+        proxy_pass http://quantlay-scenario.quantlay.svc.cluster.local:8080/runtime/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 20s;
+        add_header Cache-Control "no-cache" always;
+      }
+      # The Flutter bootstrap and service worker decide which build a browser runs.
+      location = /flutter_bootstrap.js { add_header Cache-Control "no-store" always; }
+      location = /flutter_service_worker.js { add_header Cache-Control "no-store" always; }
+      location = /version.json { add_header Cache-Control "no-store" always; }
+      location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-cache" always;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantlay-web
+  namespace: quantlay
+  labels:
+    app.kubernetes.io/name: quantlay-web
+    app.kubernetes.io/part-of: quantlay
+spec:
+  replicas: 2
+  revisionHistoryLimit: 10
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: quantlay-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: quantlay-web
+        app.kubernetes.io/part-of: quantlay
+      annotations:
+        quantlay.world/web-release: flutter-20261001124623-be97efb709ba
+        quantlay.world/web-source-digest: be97efb709ba030ff501f4921d4c0770c3abe36f0eac9c98618cbe084e7f5145
+        quantlay.world/feed-release: feed-20260926-1cb5fab25177
+        quantlay.world/feed-source-digest: 1cb5fab25177625041a9b5dae52d5c8d7e5fc33cc62344e4076bc840c8e23669
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [spark1, spark3]
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: quantlay-web
+      hostAliases:
+        - ip: 127.0.0.1
+          hostnames: [quantlay-web.quantlay.svc.cluster.local]
+        - ip: 10.43.1.10
+          hostnames: [quantlay-scenario.quantlay.svc.cluster.local]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      initContainers:
+        - name: mirror
+          image: registry.local:5000/quantlay/mirror@sha256:e76fe54cb30a38b17690c009fc3fed6191f7fd2bb25ec783954eace9d5797c9d
+          restartPolicy: Always
+          env:
+            - name: PUBLISHER_URL
+              value: http://10.10.12.2:8791
+            - name: POINTER_ROOTS
+              value: odds,receipts,live
+            - name: PUBLISHED_DIR
+              value: /published
+            - name: SCAN_SECONDS
+              value: "10"
+          volumeMounts:
+            - name: published
+              mountPath: /published
+            - name: mirror-tmp
+              mountPath: /tmp
+          startupProbe:
+            exec:
+              command: [test, -f, /published/current_week/binding.json]
+            periodSeconds: 5
+            failureThreshold: 120
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+        - name: web
+          image: registry.local:5000/quantlay/web@sha256:c675c2d81e52fd81679d7d82ea883f6c8e778141b1c6451ba17c2d0bf3f42230
+          restartPolicy: Always
+          command: [nginx, -g, "daemon off;"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: origin
+              containerPort: 80
+              protocol: TCP
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+            - name: published
+              mountPath: /published
+              readOnly: true
+            - name: web-tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+        - name: feed
+          image: registry.local:5000/quantlay/feed@sha256:fded1d474ae99528f5bb81159b0ef3df08b5de200437c01cac38c05f44482305
+          restartPolicy: Always
+          env:
+            - { name: FEED_PORT, value: "8788" }
+            - { name: FEED_CATALOG_URL, value: "http://127.0.0.1:8080/current_week/" }
+            - { name: FEED_LIVE_URL, value: "http://127.0.0.1:8080/live/" }
+            - { name: FEED_SITE_URL, value: "http://127.0.0.1:8080/" }
+            - { name: FEED_WEATHER_SECONDS, value: "1800" }
+            - { name: FEED_NEWS_SECONDS, value: "300" }
+            - { name: QUANTLAY_ODDS_DIR, value: /published/odds }
+            - { name: FEED_RECEIPTS, value: /published/receipts/review_receipts.json }
+            - { name: FEED_DIAGNOSTICS_DIR, value: /data/diagnostics }
+          volumeMounts:
+            - name: published
+              mountPath: /published
+              readOnly: true
+            - name: diagnostics
+              mountPath: /data/diagnostics
+            - name: feed-tmp
+              mountPath: /tmp
+          startupProbe:
+            tcpSocket: { port: 8788 }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            tcpSocket: { port: 8788 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 768Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: published
+          hostPath:
+            path: /home/leoc619/quantlay-cell/published
+            type: Directory
+        - name: diagnostics
+          hostPath:
+            path: /home/leoc619/quantlay-cell/diagnostics
+            type: Directory
+        - name: nginx-conf
+          configMap:
+            name: quantlay-web-nginx
+        - name: web-tmp
+          emptyDir: {}
+        - name: feed-tmp
+          emptyDir: {}
+        - name: mirror-tmp
+          emptyDir: {}
+---
+# The canonical NodePort (31579, kept from the legacy deployment): externalTrafficPolicy Local
+# answers only where a cell is Ready, so acceptance runs against each node in turn.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantlay-web
+  namespace: quantlay
+  labels:
+    app.kubernetes.io/part-of: quantlay
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: quantlay-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 31579
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: quantlay-web
+  namespace: quantlay
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: quantlay-web

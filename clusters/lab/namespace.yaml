@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quantlay-lab
+  labels:
+    config.linkerd.io/admission-webhooks: disabled
+    app.kubernetes.io/part-of: quantlay
+    quantlay.world/env: lab
+    quantlay.world/tier: app
+    # The Desk's chat and its research tool call the harness's agent server (agent-harness :2026); its
+    # NetworkPolicy (platform/agent-harness/12-agent-server.yaml) admits namespaces carrying this label.
+    harness-platform-access: "true"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: lab
+  namespace: quantlay-lab
+spec:
+  hard:
+    requests.memory: 24Gi
+    limits.memory: 48Gi
+    pods: "20"

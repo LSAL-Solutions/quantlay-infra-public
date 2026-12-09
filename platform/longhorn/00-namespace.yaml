@@ -1,0 +1,11 @@
+# Longhorn's own namespace. Not meshed: replica and engine traffic is iSCSI and Longhorn's own TCP between
+# instance managers, which Linkerd would only add a hop to.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: longhorn-system
+  labels:
+    quantlay.world/env: shared
+    quantlay.world/tier: storage
+  annotations:
+    linkerd.io/inject: disabled

@@ -1,0 +1,125 @@
+# GitHub as MCP tools for the harness's agents (HARNESS_MCP in 10-platform.yaml): github-mcp-server 1.14.0, read-only,
+# authenticated as the ARC GitHub App (quantlay-ci), the App the CI runners already use.
+#
+#   github-mcp:8000/mcp   github-mcp-server over stdio behind supergateway 4.1.0 (images/github-mcp), one server
+#                         process per MCP session; GITHUB_READ_ONLY, the default toolsets (context, repos, issues,
+#                         pull_requests, users)
+#
+# Why stdio: the server's GitHub App authentication (it signs a JWT with the App's key and exchanges it for an
+# installation token it refreshes) works only in stdio mode; its http mode wants a token from each client.
+#
+# The App's ID, installation ID and private key come from OpenBao (kv/platform/ops/arc-github-app, the object ARC's
+# arc-github-app and the console's console-github-app project), through this namespace's own ExternalSecret and
+# SecretStore (15-openbao.yaml), not a copy of another namespace's Secret. The key is mounted as a file, as the
+# server's docs prefer, and nothing else in the pod can read it.
+#
+# On GitHub (owner): the App was made for runners (Administration: write, to register them). For these tools it
+# needs read access to what they read: Contents, Issues and Pull requests: read (Metadata is always granted), and the
+# installation must accept the new permissions. Until then most tools answer 403. The installation token can do
+# whatever the App may on the repositories it is installed on; read-only mode is what keeps this server to reads.
+#
+# Network: only the agent server reaches it, on 8000. It reaches DNS and the public internet on 443 (api.github.com
+# by address, which a NetworkPolicy can't name), never the estate's ranges.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: github-mcp-app
+  namespace: agent-harness
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: openbao, kind: SecretStore}
+  # The quantlay-ci App's installation on LSAL-Solutions (the repos moved there 2026-10-11): public, so it is a literal here.
+  target:
+    name: github-mcp-app
+    creationPolicy: Owner
+    template: {engineVersion: v2, mergePolicy: Merge, data: {GITHUB_APP_INSTALLATION_ID: "170155359"}}
+  data:
+    - {secretKey: GITHUB_APP_ID, remoteRef: {key: platform/ops/arc-github-app, property: github_app_id}}
+    - {secretKey: private-key.pem, remoteRef: {key: platform/ops/arc-github-app, property: github_app_private_key}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: github-mcp
+  namespace: agent-harness
+spec:
+  selector: {app.kubernetes.io/name: github-mcp}
+  ports: [{name: mcp, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: github-mcp
+  namespace: agent-harness
+  labels: {app.kubernetes.io/name: github-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: github-mcp}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: github-mcp, app.kubernetes.io/component: mcp-server, app.kubernetes.io/part-of: agent-harness}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: github-mcp
+          image: registry.local:5000/github-mcp   # images/github-mcp (github-mcp-server 1.14.0, supergateway 4.1.0); digest in kustomization.yaml
+          # supergateway starts `github-mcp-server stdio` for each MCP session (stateful; an idle session ends after
+          # five minutes); the server reads its App settings from the environment below.
+          args: [--stdio, github-mcp-server stdio, --outputTransport, streamableHttp, --stateful,
+                 --sessionTimeout, "300000", --port, "8000", --healthEndpoint, /healthz]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: GITHUB_READ_ONLY, value: "1"}
+            # The default toolsets and actions: a pull request's checks, its workflow runs and their jobs' logs, which
+            # the PR reviewer reads (agent-harness skills/engineering/gh-fix-ci). Read-only, like the rest.
+            - {name: GITHUB_TOOLSETS, value: "context,repos,issues,pull_requests,users,actions"}
+            - {name: GITHUB_APP_PRIVATE_KEY_PATH, value: /var/run/github-app/private-key.pem}
+            - name: GITHUB_APP_ID
+              valueFrom: {secretKeyRef: {name: github-mcp-app, key: GITHUB_APP_ID}}
+            - name: GITHUB_APP_INSTALLATION_ID
+              valueFrom: {secretKeyRef: {name: github-mcp-app, key: GITHUB_APP_INSTALLATION_ID}}
+          ports: [{name: mcp, containerPort: 8000}]
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: app-key, mountPath: /var/run/github-app, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: 8000}, initialDelaySeconds: 10, periodSeconds: 20}
+      volumes:
+        - name: app-key
+          secret:
+            secretName: github-mcp-app
+            items: [{key: private-key.pem, path: private-key.pem}]
+            defaultMode: 0440   # root and the pod's group (fsGroup 1000, the container's user) read it; no one writes it
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: github-mcp
+  namespace: agent-harness
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: github-mcp}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [agent-server]}]
+      ports: [{protocol: TCP, port: 8000}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+      ports: [{protocol: TCP, port: 443}]

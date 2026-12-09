@@ -1,0 +1,101 @@
+# The platform edge: connectors for the Cloudflare tunnel `quantlay-platform` (id 6c1e4f9b…, created
+# 2026-10-02 with the ops token). Ingress (config in Cloudflare): estate.quantlay.world → the estate
+# console, ml.quantlay.world → Dagster's webserver in ml; both behind Cloudflare Access. hooks.quantlay.world
+# /webhooks/ → the agent server (no Access: each webhook is signed). agents.quantlay.world → the platform Gateway
+# (platform/gateway), Host agents.platform.internal, behind Access (a service token or a sign-in), then the agent
+# server's own bearer keys (platform/agent-harness/14-agent-keys.yaml). langfuse.ctechgrp.com → Langfuse's web in the
+# langfuse namespace (platform/langfuse), behind Access, owner only. This takes the
+# console off the shared `boobahgpt` tunnel (the prod web cells' sidecars), which then serves only the
+# boobahgpt apps. Token in OpenBao kv/platform/ops/cloudflared-platform (TUNNEL_TOKEN).
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: cloudflared-platform-token, namespace: quantlay-ops }
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { name: openbao, kind: SecretStore }
+  target: { name: cloudflared-platform-token }
+  data:
+    - secretKey: token
+      remoteRef: { key: platform/ops/cloudflared-platform, property: TUNNEL_TOKEN }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared-platform
+  namespace: quantlay-ops
+  labels: { app.kubernetes.io/name: cloudflared-platform, app.kubernetes.io/part-of: quantlay-ops }
+  annotations: { quantlay.world/manifest: platform/quantlay-ops/27-cloudflared.yaml }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared-platform }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared-platform, app.kubernetes.io/part-of: quantlay-ops }
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: cloudflared-platform }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.9.1
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", --grace-period, 30s, run]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-platform-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          readinessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+# The connectors reach Cloudflare's edge, the console, Dagster's webserver, the platform Gateway, the agent server's
+# webhooks and Langfuse's web; nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: cloudflared-platform, namespace: quantlay-ops }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared-platform } }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: estate-console } } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+    - to:                                                                                   # hooks.quantlay.world: /webhooks/ only
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agent-harness } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: agent-server } }
+      ports: [{ protocol: TCP, port: 2026 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ml } }
+          podSelector: { matchLabels: { component: dagster-webserver } }
+      ports: [{ protocol: TCP, port: 80 }]
+    - to:                                                                                   # langfuse.ctechgrp.com: Langfuse's web UI
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: langfuse } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: langfuse, app.kubernetes.io/component: web } }
+      ports: [{ protocol: TCP, port: 3000 }]
+    - to:                                                                                   # agents.quantlay.world: the platform Gateway
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: platform-gateway } }
+          podSelector: { matchLabels: { gateway.networking.k8s.io/gateway-name: platform } }
+      ports: [{ protocol: TCP, port: 80 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12] } }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 7844 }, { protocol: UDP, port: 7844 }]

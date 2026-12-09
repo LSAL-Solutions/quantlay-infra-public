@@ -1,0 +1,58 @@
+#!/usr/sbin/nft -f
+# The estate's host firewall: inbound only from the estate's own networks and Cloudflare's edge.
+# Rendered by install.sh (the Cloudflare sets are fetched at install time). Forwarding is left to
+# k3s, flannel and docker; only INPUT is policed. Outbound is open.
+#
+# Idempotent and self-contained: it replaces ONLY its own table. Never `flush ruleset` on a k3s
+# node: kube-proxy, flannel and docker keep their rules in other tables.
+table inet estate_fw {}
+delete table inet estate_fw
+table inet estate_fw {
+  set cloudflare4 {
+    type ipv4_addr
+    flags interval
+    elements = { @CLOUDFLARE_V4@ }
+  }
+  set cloudflare6 {
+    type ipv6_addr
+    flags interval
+    elements = { @CLOUDFLARE_V6@ }
+  }
+  set local4 {
+    type ipv4_addr
+    flags interval
+    elements = {
+      127.0.0.0/8,        # loopback
+      10.10.12.0/30,      # fabric spark1-spark2
+      10.10.13.0/30,      # fabric spark2-spark3
+      10.10.14.0/30,      # fabric spark1-spark3 (DAC to come)
+      10.42.0.0/16,       # pods
+      10.43.0.0/16,       # services
+      192.168.4.0/24,     # the LAN
+      172.17.0.0/16       # docker bridge
+    }
+  }
+  set local6 {
+    type ipv6_addr
+    flags interval
+    elements = {
+      ::1/128,
+      fe80::/10,          # link-local
+      fd50:29cc:65fe::/48 # the LAN's ULA
+    }
+  }
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } accept
+    icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+    ip saddr @local4 accept
+    ip6 saddr @local6 accept
+    ip saddr @cloudflare4 accept
+    ip6 saddr @cloudflare6 accept
+    # DHCPv6 / mDNS from the LAN segment arrive from link-local; anything else is dropped.
+    counter comment "dropped inbound"
+  }
+}

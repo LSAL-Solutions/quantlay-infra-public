@@ -1,0 +1,42 @@
+# The page-cache janitor: one pod per node that keeps memory the GPU can use free for it (janitor/
+# page-cache-janitor.sh). Owner 2026-10-05: "the weak spot: add this fix". Without it, an arm restarting
+# unattended (Super after the weekly refit or a training night) fails vLLM's start gate, or a load squeezes the
+# node until it hangs. Privileged because writing /proc/sys/vm/drop_caches needs it; it has no network and no API
+# token. It runs on spark2 as well, where Qwen loads (the no-workloads taint is tolerated for this alone).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: page-cache-janitor
+  namespace: llm
+  labels: { app.kubernetes.io/name: page-cache-janitor, app.kubernetes.io/part-of: quantlay-models }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: page-cache-janitor }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: page-cache-janitor, app.kubernetes.io/part-of: quantlay-models }
+      annotations: { linkerd.io/inject: disabled, quantlay.world/janitor-version: "1" }   # bump with the script
+    spec:
+      tolerations:
+        - { key: quantlay.world/no-workloads, operator: Exists, effect: NoSchedule }
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: janitor
+          image: docker.io/library/busybox@sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c  # 1.37.0 arm64
+          command: [sh, /janitor/page-cache-janitor.sh]
+          env:
+            - name: NODE
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - { name: FREE_MIN_GIB, value: "32" }   # under this, drop: Super's start gate alone wants about 90 GiB free
+          securityContext:
+            privileged: true
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 16Mi }
+          volumeMounts:
+            - { name: janitor, mountPath: /janitor, readOnly: true }
+      volumes:
+        - name: janitor
+          configMap: { name: page-cache-janitor }

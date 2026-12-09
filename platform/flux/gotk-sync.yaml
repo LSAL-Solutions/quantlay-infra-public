@@ -1,0 +1,173 @@
+# Flux's view of this repo. The GitRepository authenticates with the quantlay-ci GitHub App
+# (Flux ≥ 2.5 `provider: github`), projected from OpenBao into flux-system (secrets.yaml).
+# Kustomizations: flux-system (Flux manages itself from platform/flux), platform (platform/),
+# quantlay-lab (clusters/lab) and quantlay-prod (clusters/prod). Both started SUSPENDED: lab until the
+# in-cluster publisher existed, prod until the owner let Flux own the live cells. Prod resumed 2026-10-02
+# (owner: "fix it") after the cluster cutover, when a server-side diff of clusters/prod against the live
+# objects changed nothing but Flux's own ownership labels.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: quantlay-infra
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: https://github.com/LSAL-Solutions/quantlay-infra
+  ref: { branch: main }
+  provider: github
+  secretRef: { name: flux-github-app }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./platform/flux
+  prune: true
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: platform
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./platform
+  prune: false            # never garbage-collect platform objects on a path mistake; flip once trusted
+  wait: false
+  timeout: 5m
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: quantlay-lab
+  namespace: flux-system
+spec:
+  suspend: false          # resumed 2026-10-02 (owner): lab runs in the cluster, its images from CI
+  interval: 5m
+  path: ./clusters/lab
+  prune: true
+  wait: true
+  timeout: 10m
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: quantlay-prod
+  namespace: flux-system
+spec:
+  suspend: false            # explicit: an absent field may not unset the live object's suspend
+  interval: 5m
+  path: ./clusters/prod
+  prune: false
+  wait: true
+  timeout: 15m
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+# Axis Learning (owner 2026-10-05: everything for the app in platform/axis-learning, the web app in apps/axis-web,
+# lab and prod like quantlay; formerly axis-study → home): apps/axis-web/overlays/{prod,lab} → namespaces
+# axis-learning and axis-learning-lab, which platform/axis-learning creates with the data volumes, Postgres,
+# secrets, LAN-only policies and the LAN DNS. The axis-study repository's CI promotes development → lab and
+# main → prod. Removing the old axis-study Kustomization prunes the old web app from home; its data is
+# copied over once by platform/axis-learning/migrate-from-home.sh.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: axis-web-prod
+  namespace: flux-system
+spec:
+  interval: 5m
+  dependsOn: [{ name: platform }]   # the namespaces, volumes and secrets come first
+  path: ./apps/axis-web/overlays/prod
+  prune: true
+  wait: true
+  timeout: 10m
+  targetNamespace: axis-learning
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: axis-web-lab
+  namespace: flux-system
+spec:
+  interval: 5m
+  dependsOn: [{ name: platform }]   # the namespaces, volumes and secrets come first
+  path: ./apps/axis-web/overlays/lab
+  prune: true
+  wait: true
+  timeout: 10m
+  targetNamespace: axis-learning-lab
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+# quantlay.world's backend (apps/quantlay-backend): its Postgres, migrations, PostgREST, Realtime, workers and services
+# beside each env's app. Its own Kustomizations, so a backend that isn't ready never holds up the cells.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: quantlay-backend-lab
+  namespace: flux-system
+spec:
+  interval: 5m
+  dependsOn: [{ name: quantlay-lab }]
+  path: ./apps/quantlay-backend/overlays/lab
+  prune: true
+  wait: true
+  timeout: 15m
+  targetNamespace: quantlay-lab
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: quantlay-backend-prod
+  namespace: flux-system
+spec:
+  interval: 5m
+  dependsOn: [{ name: platform }]
+  path: ./apps/quantlay-backend/overlays/prod
+  prune: true
+  wait: true
+  timeout: 15m
+  targetNamespace: quantlay
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+# The producer pipeline (apps/quantlay-pipeline; quantlay backend/src/quantlay/pipeline): ONE Dagster code location in ml for
+# lab and prod, the league, the books' reads and the markets into each env's store in a chain started by that env's nflverse
+# ingest. It replaced the shared odds poller (formerly here as `sources`, datalake: owner 2026-10-14 "one key, one poll"
+# is kept: the books are read once for both envs). Neither lab nor prod owns it, so a lab-only change can never prune it.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: quantlay-pipeline
+  namespace: flux-system
+spec:
+  interval: 5m
+  dependsOn: [{ name: platform }]   # the ml namespace, its secrets, policies and Dagster
+  path: ./apps/quantlay-pipeline/overlays/shared
+  prune: true
+  wait: true
+  timeout: 10m
+  targetNamespace: ml
+  sourceRef: { kind: GitRepository, name: quantlay-infra }
+---
+# nemo-gym's training runs (owner 2026-10-05): one CronJob per recipe, suspended until a cadence is chosen.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: nemo-gym
+  namespace: flux-system
+spec:
+  interval: 10m
+  dependsOn: [{ name: platform }]   # the namespace, priority class, volume and secrets come first
+  path: ./apps/nemo-gym/overlays/shared
+  prune: true
+  wait: true
+  timeout: 5m
+  targetNamespace: nemo-gym
+  sourceRef: { kind: GitRepository, name: quantlay-infra }

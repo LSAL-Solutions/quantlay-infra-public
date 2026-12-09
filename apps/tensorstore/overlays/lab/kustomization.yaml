@@ -1,0 +1,22 @@
+# tensorstore-lab: the tensor store from quantmodel's development branch on lab's producer volume (producer-work-s2:
+# the lab site tree the forecasts write, quantlay_bus's profiles; the store under tensorstore/). The CI (quantmodel
+# ci.yml → ci/promote.py --app tensorstore) rewrites the digest below on every development build.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+nameSuffix: -lab
+resources: [../../base]
+labels:
+  - pairs: { app.kubernetes.io/name: tensorstore-lab }
+    includeSelectors: true
+    includeTemplates: true
+  - pairs: { quantlay.world/env: lab }
+    includeTemplates: true
+configMapGenerator:
+  - name: tensorstore-env
+    literals:
+      - QUANTLAY_ENV=lab
+      - QUANTLAY_SITE=/home/leoc619/quantmodel-data/lab-site
+images:
+  - name: registry.local:5000/quantmodel/quantmodel
+    digest: sha256:5d464d4f1af091b18053f7dfbf7235b00caf9e8edffd8bef40149ef9b7650a6c  # tree da226cc494455a0741d2afafe44b0ff02a2293f0

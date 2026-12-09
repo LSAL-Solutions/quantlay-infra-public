@@ -1,0 +1,5 @@
+# The web cell as deployed to prod today (ConfigMap, Deployment, Service, PDB). Overlays set the
+# namespace, replicas and the image digest (CI commits the digest into the overlay).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [web-cell.yaml]

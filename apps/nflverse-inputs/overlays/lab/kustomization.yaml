@@ -1,0 +1,61 @@
+# Input-only successor to quantmodel-lab; follow CUTOVER.md before applying the final root/workspace replacement.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml
+nameSuffix: -lab
+resources: [../../base]
+labels:
+  - pairs: { app.kubernetes.io/name: nflverse-inputs-lab }
+    includeSelectors: true
+    includeTemplates: true
+  - pairs: { quantlay.world/env: lab }
+    includeTemplates: true
+patches:
+  - target: { kind: Deployment, name: nflverse-inputs }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: nflverse-inputs }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: code
+                env:
+                  - { name: QUANTLAY_ENV, value: lab }
+                  - name: DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT
+                    value: |
+                      {"k8s": {
+                        "namespace": "ml",
+                        "image_pull_policy": "IfNotPresent",
+                        "service_account_name": "dagster",
+                        "env_config_maps": ["dagster-pipeline-env"],
+                        "env_secrets": ["dagster-postgres"],
+                        "run_k8s_config": {
+                          "pod_spec_config": {
+                            "affinity": {"node_affinity": {"required_during_scheduling_ignored_during_execution": {
+                              "node_selector_terms": [{"match_expressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["spark1", "spark2"]}]}]
+                            }}},
+                            "volumes": [
+                              {"name": "work", "persistent_volume_claim": {"claim_name": "producer-work-s2"}},
+                              {"name": "definitions", "config_map": {"name": "nflverse-inputs-definitions-v1-lab"}}
+                            ]
+                          },
+                          "container_config": {
+                            "env": [{"name": "QUANTLAY_ENV", "value": "lab"}],
+                            "volume_mounts": [
+                              {"name": "work", "mount_path": "/home/leoc619/quantmodel-data", "sub_path": "quantmodel-data"},
+                              {"name": "work", "mount_path": "/home/leoc619/quantmodel/output", "sub_path": "output"},
+                              {"name": "definitions", "mount_path": "/opt/nflverse-inputs", "read_only": true}
+                            ]
+                          }
+                        }
+                      }}
+images:
+  - name: registry.local:5000/quantmodel/quantmodel
+    digest: sha256:5d464d4f1af091b18053f7dfbf7235b00caf9e8edffd8bef40149ef9b7650a6c
+replacements:
+  - source: { kind: Deployment, name: nflverse-inputs-lab, fieldPath: "spec.template.spec.containers.[name=code].image" }
+    targets:
+      - select: { kind: Deployment, name: nflverse-inputs-lab }
+        fieldPaths: ["spec.template.spec.containers.[name=code].env.[name=DAGSTER_CURRENT_IMAGE].value"]
